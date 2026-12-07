@@ -324,6 +324,20 @@ public:
 	TOptional<FCombatDefeatSnapshot> GetDefeatSnapshot() const { return DefeatSnapshot; }
 
 private:
+	friend class UCombatBombAbility;
+
+	/** @brief Наносит разовый урон по текущей живой цели с множителем от обычного попадания. */
+	bool TryUseBomb(float Multiplier);
+
+	/** @brief Обрабатывает ручной или автоматический клик по общим правилам урона. */
+	bool SubmitClickAttack(ECombatClickResult Result, const ACombatEnemy* Target, bool bManual);
+
+	/** @brief Множит урон обычного попадания после учёта брони цели. */
+	float CalculateClickDamage(const ACombatEnemy& Target, float Multiplier) const;
+
+	/** @brief Начисляет долю Scrap за ручное попадание. Возвращает true при изменении целого баланса. */
+	bool CreditMidasScrap();
+
 	/**
 	 * @brief Инициализирует обоих участников готовыми данными и открывает приём команд.
 	 * @param[in] HeroBase Фактический набор героя по данным профиля и экипировки.
@@ -366,7 +380,7 @@ private:
 	float ApplyResolvedDamageToEnemy(const ACombatEnemy* Target, float ResolvedDamage);
 
 	/**
-	 * @brief Применяет рассчитанный ответный удар актуального противника по герою.
+	 * @brief Учитывает защитный эффект героя и применяет ответный удар актуального противника.
 	 * @return Фактическая потеря HP. Возвращает ноль при отклонённом ударе.
 	 */
 	float ApplyResolvedDamageToHero(const ACombatEnemy* Attacker, float ResolvedDamage);

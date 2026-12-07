@@ -149,23 +149,86 @@ void UCombatAbilityComponent::SetCombatTimePaused(bool bPaused)
 bool UCombatAbilityComponent::StartPeriodicEffect(UCombatAbility& Source,
 	const UCombatAbilityDefinition& Definition, FSimpleDelegate PeriodicAction)
 {
-	ACombatHero* Hero = Cast<ACombatHero>(GetOwner());
-	UWorld* World = GetWorld();
-	if (bCombatTimePaused || !IsValid(Hero) || !World || !PeriodicAction.IsBound() ||
-		!FMath::IsFinite(Definition.DurationSeconds) || !FMath::IsFinite(Definition.TickIntervalSeconds) ||
+	if (!PeriodicAction.IsBound() || !FMath::IsFinite(Definition.TickIntervalSeconds) ||
 		Definition.TickIntervalSeconds <= 0.0f || Definition.DurationSeconds <= Definition.TickIntervalSeconds)
 	{
 		return false;
 	}
+	return StartEffect(Source, Definition, ECombatEffectModifier::None, MoveTemp(PeriodicAction));
+}
 
-	if (ActiveEffects.ContainsByPredicate([&Source](const UCombatEffect* Effect) { return Effect->IsFrom(Source); }))
+bool UCombatAbilityComponent::StartTimedModifier(UCombatAbility& Source,
+	const UCombatAbilityDefinition& Definition, ECombatEffectModifier Modifier)
+{
+	const float Power = Definition.Power;
+	if (!FMath::IsFinite(Power))
+	{
+		return false;
+	}
+
+	switch (Modifier)
+	{
+	case ECombatEffectModifier::OutgoingDamage:
+		if (Power <= 1.0f)
+		{
+			return false;
+		}
+		break;
+	case ECombatEffectModifier::IncomingDamage:
+		if (Power < 0.0f || Power >= 1.0f)
+		{
+			return false;
+		}
+		break;
+	case ECombatEffectModifier::ScrapOnHit:
+		if (Power < 1.0f || Power > 100.0f || FMath::FloorToFloat(Power) != Power)
+		{
+			return false;
+		}
+		break;
+	default:
+		return false;
+	}
+
+	return StartEffect(Source, Definition, Modifier, {});
+}
+
+float UCombatAbilityComponent::GetModifierPower(ECombatEffectModifier Modifier, float DefaultPower) const
+{
+	if (!bCombatTimePaused)
+	{
+		for (const UCombatEffect* Effect : ActiveEffects)
+		{
+			if (Effect->Modifier == Modifier && Effect->GetRemainingSeconds() > 0.0f)
+			{
+				return Effect->Power;
+			}
+		}
+	}
+	return DefaultPower;
+}
+
+bool UCombatAbilityComponent::StartEffect(UCombatAbility& Source, const UCombatAbilityDefinition& Definition,
+	ECombatEffectModifier Modifier, FSimpleDelegate PeriodicAction)
+{
+	ACombatHero* Hero = Cast<ACombatHero>(GetOwner());
+	UWorld* World = GetWorld();
+	if (bCombatTimePaused || !IsValid(Hero) || !World ||
+		!FMath::IsFinite(Definition.DurationSeconds) || Definition.DurationSeconds <= 0.0f)
+	{
+		return false;
+	}
+	if (ActiveEffects.ContainsByPredicate([&Source, Modifier](const UCombatEffect* Effect)
+	{
+		return Effect->IsFrom(Source) || (Modifier != ECombatEffectModifier::None && Effect->Modifier == Modifier);
+	}))
 	{
 		return false;
 	}
 
 	UCombatEffect* Effect = NewObject<UCombatEffect>(this);
 	ActiveEffects.Add(Effect);
-	Effect->Start(World->GetTimerManager(), Source, *Hero, Definition, MoveTemp(PeriodicAction));
+	Effect->Start(World->GetTimerManager(), Source, *Hero, Definition, Modifier, MoveTemp(PeriodicAction));
 	return true;
 }
 

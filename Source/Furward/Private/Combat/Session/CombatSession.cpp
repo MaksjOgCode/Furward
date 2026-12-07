@@ -8,6 +8,7 @@
 #include "Combat/Session/CombatSession.h"
 #include "Combat/Abilities/CombatAbilityComponent.h"
 #include "Combat/Abilities/CombatAbilityDefinition.h"
+#include "Combat/Abilities/CombatEffect.h"
 #include "Combat/Arena/CombatArena.h"
 #include "Combat/Participants/CombatAttributesComponent.h"
 #include "Combat/Participants/CombatEnemy.h"
@@ -1205,6 +1206,11 @@ bool UCombatSession::ActivatePreparedEncounter(const FGuid& ExpectedEncounterID,
 
 bool UCombatSession::TrySubmitClickAttack(ECombatClickResult Result, const ACombatEnemy* Target)
 {
+	return SubmitClickAttack(Result, Target, true);
+}
+
+bool UCombatSession::SubmitClickAttack(ECombatClickResult Result, const ACombatEnemy* Target, bool bManual)
+{
 	// Допускаем только результаты, которые образуют команду. Ignore отбрасывается и при прямом вызове метода.
 	if (Result != ECombatClickResult::Hit && Result != ECombatClickResult::Miss)
 	{
@@ -1224,10 +1230,56 @@ bool UCombatSession::TrySubmitClickAttack(ECombatClickResult Result, const AComb
 		return true;
 	}
 
-	const float DamagePerHit = Hero->GetAttributes().GetBaseAttributes().DamagePerHit;
-	const float Armor = Target->GetAttributes().GetBaseAttributes().Armor;
-	ApplyResolvedDamageToEnemy(Target, FMath::Max(0.0f, DamagePerHit - Armor));
+	const float Multiplier = Hero->GetAbilities().GetModifierPower(ECombatEffectModifier::OutgoingDamage, 1.0f);
+	const bool bScrapBalanceChanged = bManual && CreditMidasScrap();
+	ApplyResolvedDamageToEnemy(Target, CalculateClickDamage(*Target, Multiplier));
+	if (bScrapBalanceChanged)
+	{
+		CurrencyBalancesChanged.Broadcast();
+	}
 	return true;
+}
+
+float UCombatSession::CalculateClickDamage(const ACombatEnemy& Target, float Multiplier) const
+{
+	const float DamagePerHit = Hero->GetAttributes().GetBaseAttributes().DamagePerHit;
+	const UCombatAttributesComponent& Attributes = Target.GetAttributes();
+	const float Armor = Attributes.GetBaseAttributes().Armor;
+	const double Damage = double(FMath::Max(0.0f, DamagePerHit - Armor)) * Multiplier;
+	return float(FMath::Min(Damage, double(Attributes.GetMaxHealth())));
+}
+
+bool UCombatSession::TryUseBomb(float Multiplier)
+{
+	const ACombatEnemy* Target = Enemy.Get();
+	return FMath::IsFinite(Multiplier) && Multiplier > 0.0f && CanAttackEnemy(Target) &&
+		ApplyResolvedDamageToEnemy(Target, CalculateClickDamage(*Target, Multiplier)) > 0.0f;
+}
+
+bool UCombatSession::CreditMidasScrap()
+{
+	const int32 Percent = int32(Hero->GetAbilities().GetModifierPower(ECombatEffectModifier::ScrapOnHit, 0.0f));
+	if (Percent == 0 || !IsValid(EnemyLoot.Get()))
+	{
+		return false;
+	}
+
+	static const FName ScrapID(TEXT("Scrap"));
+	const int64 Reward = EnemyLoot->GetGuaranteedCurrencies().FindRef(ScrapID);
+	UFurwardProfileSubsystem* Profile = GetProfile();
+	int64 Granted = 0;
+	if (!Profile || !Profile->TryCreditCurrencyShare(ScrapID, Reward, Percent, Granted))
+	{
+		return false;
+	}
+
+	QueueProgressAutosave(*Profile);
+	if (Granted > 0)
+	{
+		UE_LOG(LogCombatSession, Display, TEXT("Midas scrap awarded: +%lld; Balance: %lld"),
+			Granted, Profile->GetCurrencyBalance(ScrapID));
+	}
+	return Granted > 0;
 }
 
 float UCombatSession::ApplyResolvedDamageToEnemy(const ACombatEnemy* Target, float ResolvedDamage)
@@ -1267,9 +1319,10 @@ float UCombatSession::ApplyResolvedDamageToHero(const ACombatEnemy* Attacker, fl
 		return 0.0f;
 	}
 
+	const float Multiplier = Hero->GetAbilities().GetModifierPower(ECombatEffectModifier::IncomingDamage, 1.0f);
 	UCombatAttributesComponent& Attributes = Hero->GetAttributes();
 	const float PreviousHealth = Attributes.GetCurrentHealth();
-	const float AppliedDamage = Attributes.ReduceHealth(ResolvedDamage);
+	const float AppliedDamage = Attributes.ReduceHealth(ResolvedDamage * Multiplier);
 	if (AppliedDamage > 0.0f)
 	{
 		UE_LOG(LogCombatSession, Display, TEXT("Enemy attack applied: %.2f; Hero HP: %.2f/%.2f"),
@@ -1328,7 +1381,7 @@ void UCombatSession::SubmitAutoClick()
 {
 	if (Phase == ECombatPhase::Fighting && (CanUseAbilities() || IsEncounterOutcomePendingThisFrame()))
 	{
-		TrySubmitClickAttack(ECombatClickResult::Hit, Enemy.Get());
+		SubmitClickAttack(ECombatClickResult::Hit, Enemy.Get(), false);
 	}
 }
 

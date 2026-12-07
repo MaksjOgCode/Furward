@@ -19,7 +19,16 @@ class UCombatAbility;
 class UCombatAbilityComponent;
 class UCombatAbilityDefinition;
 
-/** @brief Выполняет периодическое действие, пока действует эффект и сессия разрешает боевое время. */
+/** @brief Определяет, где сессия читает силу временного эффекта. */
+enum class ECombatEffectModifier : uint8
+{
+	None,
+	OutgoingDamage,
+	IncomingDamage,
+	ScrapOnHit
+};
+
+/** @brief Отсчитывает срок модификатора или выполняет периодическое действие в боевое время. */
 UCLASS()
 class UCombatEffect : public UObject
 {
@@ -28,9 +37,9 @@ class UCombatEffect : public UObject
 private:
 	friend class UCombatAbilityComponent;
 
-	/** @brief Запускает таймер срока действия и первое периодическое срабатывание. */
+	/** @brief Запускает отсчёт срока и, если задано действие, первый период. */
 	void Start(FTimerManager& Timers, UCombatAbility& InSource, ACombatHero& InTarget,
-		const UCombatAbilityDefinition& Definition, FSimpleDelegate InPeriodicAction);
+		const UCombatAbilityDefinition& Definition, ECombatEffectModifier InModifier, FSimpleDelegate InPeriodicAction);
 
 	/** @brief Проверяет, создавался ли эффект от этого экземпляра способности. */
 	bool IsFrom(const UCombatAbility& Ability) const;
@@ -70,6 +79,12 @@ private:
 
 	/** @brief Интервал, сохранённый на время жизни эффекта. */
 	float TickIntervalSeconds = 0.0f;
+
+	/** @brief Правило, для которого действует снимок силы эффекта. */
+	ECombatEffectModifier Modifier = ECombatEffectModifier::None;
+
+	/** @brief Значение из Data Asset на момент активации. */
+	float Power = 0.0f;
 
 	/** @brief Устанавливается при старте и сбрасывается до очистки таймеров. */
 	bool bActive = false;

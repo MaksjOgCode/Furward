@@ -17,6 +17,7 @@ class UCombatAbility;
 class UCombatAbilityDefinition;
 class UCombatEffect;
 class UCombatSession;
+enum class ECombatEffectModifier : uint8;
 
 /** @brief Связывает настройки слота, его экземпляр эффекта и таймер кулдауна. */
 USTRUCT()
@@ -55,6 +56,12 @@ public:
 	 */
 	bool StartPeriodicEffect(UCombatAbility& Source, const UCombatAbilityDefinition& Definition, FSimpleDelegate PeriodicAction);
 
+	/** @brief Запускает временный модификатор. Одновременно действует один эффект каждого вида. */
+	bool StartTimedModifier(UCombatAbility& Source, const UCombatAbilityDefinition& Definition, ECombatEffectModifier Modifier);
+
+	/** @brief Читает силу активного модификатора. При отсутствии либо приостановке возвращает DefaultPower. */
+	float GetModifierPower(ECombatEffectModifier Modifier, float DefaultPower) const;
+
 	/** @brief Возвращает описание настроенного слота. Пустой или недействительный слот даёт nullptr. */
 	const UCombatAbilityDefinition* GetSlotDefinition(int32 SlotIndex) const;
 
@@ -79,6 +86,10 @@ protected:
 
 private:
 	friend class UCombatEffect;
+
+	/** @brief Создаёт эффект и запускает его таймеры в мире героя. */
+	bool StartEffect(UCombatAbility& Source, const UCombatAbilityDefinition& Definition,
+		ECombatEffectModifier Modifier, FSimpleDelegate PeriodicAction);
 
 	/** @brief Завершает истёкший эффект и освобождает удерживающую ссылку. */
 	void FinishEffect(UCombatEffect& Effect);

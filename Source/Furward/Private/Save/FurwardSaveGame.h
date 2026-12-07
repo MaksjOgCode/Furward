@@ -23,8 +23,8 @@ class UFurwardSaveGame : public USaveGame
 	GENERATED_BODY()
 
 public:
-	/** @brief Версия записи выбранного этапа. Слоты предыдущих версий доступны для чтения. */
-	static constexpr int32 CurrentSchemaVersion = 3;
+	/** @brief Версия формата снимка профиля. Слоты предыдущих версий доступны для чтения. */
+	static constexpr int32 CurrentSchemaVersion = 4;
 
 	/**
 	 * @brief Заполняет новый объект копией прогресса перед передачей на запись.
@@ -43,7 +43,7 @@ public:
 	 */
 	const FFurwardProfileSnapshot* GetProfileSnapshot() const
 	{
-		// В слоте версии 1 отсутствующие поля валют и фарма остаются со значениями по умолчанию.
+		// Поля, отсутствующие в старых слотах, сохраняют значения по умолчанию.
 		return (SchemaVersion >= 1 && SchemaVersion <= CurrentSchemaVersion) ? &ProfileSnapshot : nullptr;
 	}
 

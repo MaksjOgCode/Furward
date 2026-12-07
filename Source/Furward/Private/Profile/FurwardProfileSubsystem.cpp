@@ -44,6 +44,41 @@ int64 UFurwardProfileSubsystem::GetCurrencyBalance(FName CurrencyID) const
 	return Progress.CurrencyBalances.FindRef(CurrencyID);
 }
 
+bool UFurwardProfileSubsystem::TryCreditCurrencyShare(FName CurrencyID, int64 BaseAmount, int32 Percent, int64& WholeGranted)
+{
+	WholeGranted = 0;
+	if (CurrencyID.IsNone() || BaseAmount <= 0 || Percent < 1 || Percent > 100 || Progress.Revision == MAX_int64)
+	{
+		return false;
+	}
+
+	// Делим исходную сумму до умножения, чтобы поддержать весь диапазон int64.
+	const int32 Hundredths = int32(BaseAmount % 100) * Percent + Progress.CurrencyHundredths.FindRef(CurrencyID);
+	const int64 WholeUnits = (BaseAmount / 100) * Percent + Hundredths / 100;
+	const int32 Remainder = Hundredths % 100;
+	const int64 Balance = GetCurrencyBalance(CurrencyID);
+	if (WholeUnits > MAX_int64 - Balance)
+	{
+		return false;
+	}
+
+	if (WholeUnits > 0)
+	{
+		Progress.CurrencyBalances.Add(CurrencyID, Balance + WholeUnits);
+	}
+	if (Remainder > 0)
+	{
+		Progress.CurrencyHundredths.Add(CurrencyID, Remainder);
+	}
+	else
+	{
+		Progress.CurrencyHundredths.Remove(CurrencyID);
+	}
+	WholeGranted = WholeUnits;
+	++Progress.Revision;
+	return true;
+}
+
 int32 UFurwardProfileSubsystem::GetExpeditionClearCount(FName StageID) const
 {
 	return Progress.ExpeditionClearsByStage.FindRef(StageID);
@@ -105,8 +140,7 @@ bool UFurwardProfileSubsystem::TryRestoreSnapshot(const FFurwardProfileSnapshot&
 
 	const int64 RecordedVictories = Snapshot.RecordedEncounterIDs.Num();
 	if (Snapshot.Revision < RecordedVictories || VictoryCount > RecordedVictories ||
-		Snapshot.FarmVictoryCount != RecordedVictories - VictoryCount ||
-		(Snapshot.Revision != RecordedVictories && Snapshot.ActiveExpeditionStage.IsNone()))
+		Snapshot.FarmVictoryCount != RecordedVictories - VictoryCount)
 	{
 		return false;
 	}
@@ -130,6 +164,14 @@ bool UFurwardProfileSubsystem::TryRestoreSnapshot(const FFurwardProfileSnapshot&
 	for (const FGuid& EncounterID : Snapshot.RecordedEncounterIDs)
 	{
 		if (!EncounterID.IsValid())
+		{
+			return false;
+		}
+	}
+
+	for (const TPair<FName, int32>& Currency : Snapshot.CurrencyHundredths)
+	{
+		if (Currency.Key.IsNone() || Currency.Value <= 0 || Currency.Value >= 100)
 		{
 			return false;
 		}

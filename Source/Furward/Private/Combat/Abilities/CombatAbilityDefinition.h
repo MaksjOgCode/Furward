@@ -32,7 +32,7 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Combat|Ability", meta = (ClampMin = "0.0"))
 	float CooldownSeconds = 0.0f;
 
-	/** @brief Время действия периодического эффекта в секундах игры. */
+	/** @brief Время действия временного эффекта в секундах боя. Для разового эффекта оставь ноль. */
 	UPROPERTY(EditAnywhere, Category = "Combat|Effect", meta = (ClampMin = "0.0"))
 	float DurationSeconds = 0.0f;
 
@@ -40,7 +40,11 @@ public:
 	UPROPERTY(EditAnywhere, Category = "Combat|Effect", meta = (ClampMin = "0.0"))
 	float TickIntervalSeconds = 0.0f;
 
-	/** @brief Величина эффекта. Аптечка читает её как количество HP. */
+	/**
+	 * @brief Величина эффекта, смысл которой задаёт Ability Class.
+	 * Аптечка читает количество HP, патроны и бомба множат урон клика после брони.
+	 * Сыворотка множит входящий урон после брони, Мидас читает целый процент награды Scrap.
+	 */
 	UPROPERTY(EditAnywhere, Category = "Combat|Ability", meta = (ClampMin = "0.0"))
 	float Power = 0.0f;
 };

@@ -16,16 +16,21 @@
 DEFINE_LOG_CATEGORY_STATIC(LogCombatEffect, Log, All);
 
 void UCombatEffect::Start(FTimerManager& Timers, UCombatAbility& InSource, ACombatHero& InTarget,
-	const UCombatAbilityDefinition& Definition, FSimpleDelegate InPeriodicAction)
+	const UCombatAbilityDefinition& Definition, ECombatEffectModifier InModifier, FSimpleDelegate InPeriodicAction)
 {
 	Source = &InSource;
 	Target = &InTarget;
 	PeriodicAction = MoveTemp(InPeriodicAction);
+	Modifier = InModifier;
+	Power = Definition.Power;
 	TickIntervalSeconds = Definition.TickIntervalSeconds;
 	bActive = true;
 
 	Timers.SetTimer(ExpirationTimer, this, &UCombatEffect::Expire, Definition.DurationSeconds);
-	Timers.SetTimer(PeriodicTimer, this, &UCombatEffect::RunPeriodicAction, TickIntervalSeconds);
+	if (PeriodicAction.IsBound())
+	{
+		Timers.SetTimer(PeriodicTimer, this, &UCombatEffect::RunPeriodicAction, TickIntervalSeconds);
+	}
 
 	UE_LOG(LogCombatEffect, Display, TEXT("Combat effect started: %s; Duration: %.2fs; Interval: %.2fs"),
 		*InSource.GetClass()->GetName(), Definition.DurationSeconds, Definition.TickIntervalSeconds);

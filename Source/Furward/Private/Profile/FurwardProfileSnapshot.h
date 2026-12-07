@@ -37,6 +37,10 @@ struct FFurwardProfileSnapshot
 	UPROPERTY()
 	TMap<FName, int64> CurrencyBalances;
 
+	/** @brief Накопленные сотые доли валюты. Нулевой остаток в карте отсутствует. */
+	UPROPERTY()
+	TMap<FName, int32> CurrencyHundredths;
+
 	/** @brief Учтённые победы в фарме. Они увеличивают ревизию без изменения зачистки. */
 	UPROPERTY()
 	int64 FarmVictoryCount = 0;
@@ -45,7 +49,7 @@ struct FFurwardProfileSnapshot
 	UPROPERTY()
 	FName ActiveExpeditionStage;
 
-	/** @brief Ревизия профиля. Увеличивается после победы или выбора этапа. */
+	/** @brief Ревизия профиля. Увеличивается после победы, выбора этапа или отдельного начисления валюты. */
 	UPROPERTY()
 	int64 Revision = 0;
 };

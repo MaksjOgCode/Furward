@@ -51,6 +51,13 @@ public:
 	int64 GetCurrencyBalance(FName CurrencyID) const;
 
 	/**
+	 * @brief Начисляет долю суммы по целому проценту от 1 до 100 и сохраняет остаток в сотых.
+	 * @param[out] WholeGranted Сколько целых единиц было добавлено в доступный баланс.
+	 * @return true, если профиль принял начисление и увеличил ревизию.
+	 */
+	bool TryCreditCurrencyShare(FName CurrencyID, int64 BaseAmount, int32 Percent, int64& WholeGranted);
+
+	/**
 	 * @brief Возвращает зачистку выбранного этапа для определения следующего противника.
 	 * @param[in] StageID Имя строки боевого этапа.
 	 * @return Количество учтённых побед. Новый этап начинается с нуля.
