@@ -57,6 +57,9 @@ public:
 	 */
 	UBoxComponent& GetMissArea() const;
 
+	/** @brief Возвращает мировую точку чуть выше модели или области попадания. */
+	FVector GetHitFeedbackAnchor() const;
+
 	/**
 	 * @brief Отключает обе области клика у погибшего противника.
 	 * @post HitArea и MissArea исключены из запросов коллизии. Модель остаётся в сцене.

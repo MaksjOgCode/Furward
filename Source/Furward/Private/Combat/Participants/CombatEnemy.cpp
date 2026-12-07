@@ -94,6 +94,12 @@ UBoxComponent& ACombatEnemy::GetMissArea() const
 	return *MissArea;
 }
 
+FVector ACombatEnemy::GetHitFeedbackAnchor() const
+{
+	const FBoxSphereBounds& VisualBounds = StaticVisual->GetStaticMesh() ? StaticVisual->Bounds : HitArea->Bounds;
+	return VisualBounds.Origin + FVector(0.0, 0.0, VisualBounds.BoxExtent.Z + 12.0);
+}
+
 void ACombatEnemy::DisableClickAreas()
 {
 	HitArea->SetCollisionEnabled(ECollisionEnabled::NoCollision);

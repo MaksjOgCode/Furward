@@ -13,6 +13,7 @@
 class UImage;
 class UProgressBar;
 class UTextBlock;
+struct FSlateFontInfo;
 
 /** @brief Получает значения от корневого HUD и обновляет оформление WBP_Combat_HeroHealth. */
 UCLASS(Abstract)
@@ -23,6 +24,9 @@ class UCombatHeroHealthWidget : public UUserWidget
 public:
 	/** @brief Обновляет число, видимую долю полосы и цвета по одному снимку здоровья. */
 	void SetHealth(float CurrentHealth, float MaxHealth);
+
+	/** @brief Возвращает заданный в дизайнере шрифт цифр для других числовых подписей HUD. */
+	FSlateFontInfo GetHealthNumberFont() const;
 
 private:
 	/** @brief Заполнение с альфа-маской, обрезаемое слева направо. */

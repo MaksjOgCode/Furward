@@ -33,6 +33,11 @@ FHeroHealthPalette ChoosePalette(float Fraction)
 }
 }
 
+FSlateFontInfo UCombatHeroHealthWidget::GetHealthNumberFont() const
+{
+	return HealthValue->GetFont();
+}
+
 void UCombatHeroHealthWidget::SetHealth(float CurrentHealth, float MaxHealth)
 {
 	const FCombatHealthReadout Readout = FCombatHealthReadout::FromHealth(CurrentHealth, MaxHealth);

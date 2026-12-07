@@ -12,6 +12,7 @@
 #include "CombatRootWidget.generated.h"
 
 class UButton;
+class UCanvasPanel;
 class UWrapBox;
 class UCombatSession;
 class UCombatHeroHealthWidget;
@@ -38,7 +39,7 @@ public:
 	void StopObservingSession();
 
 protected:
-	/** @brief Показывает остатки эффектов и кулдаунов, пока HUD на экране. */
+	/** @brief Обновляет таймеры слотов и короткие подписи попаданий, пока HUD на экране. */
 	void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 
 	/** @brief Снимает подписку при уничтожении экранного представления. */
@@ -47,6 +48,12 @@ protected:
 private:
 	/** @brief Читает состояние участников после уведомления и обновляет текст и полосы. */
 	void RefreshHealth();
+
+	/** @brief Создаёт короткую подпись в точке попадания или промаха. */
+	void ShowEnemyHitFeedback(const FVector& WorldAnchor, TOptional<float> AppliedDamage);
+
+	/** @brief Перепроецирует подписи в экран, поднимает их и удаляет по окончании анимации. */
+	void UpdateEnemyHitFeedback(float DeltaTime);
 
 	/** @brief Создаёт кнопки в AbilitySlots по числу слотов выбранного героя. */
 	void RebuildAbilitySlotControls(int32 SlotCount);
@@ -250,6 +257,25 @@ private:
 
 	/** @brief Подписка на изменения здоровья участников в текущей сессии. */
 	FDelegateHandle HealthListener;
+
+	/** @brief Подписка на подтверждённые результаты атак по противнику. */
+	FDelegateHandle EnemyHitFeedbackListener;
+
+	/** @brief Холст панели General. Вложенные модальные окна располагаются над панелью. */
+	TWeakObjectPtr<UCanvasPanel> HitFeedbackCanvas;
+
+	/** @brief Подпись и снимок мировой позиции на случай немедленной замены противника. */
+	struct FHitFeedback
+	{
+		TWeakObjectPtr<UTextBlock> Label;
+		FVector WorldAnchor;
+		float HorizontalOffset;
+		float Age = 0.0f;
+	};
+	TArray<FHitFeedback> ActiveHitFeedback;
+
+	/** @brief Смещает последовательные подписи, чтобы быстрые попадания оставались различимыми. */
+	int32 NextHitFeedbackLane = 0;
 
 	/** @brief Подписка на открытие баланса и применение валютной награды текущей сессией. */
 	FDelegateHandle CurrencyListener;

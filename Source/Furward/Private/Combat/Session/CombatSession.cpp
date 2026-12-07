@@ -1225,7 +1225,12 @@ bool UCombatSession::SubmitClickAttack(ECombatClickResult Result, const ACombatE
 	UE_LOG(LogCombatSession, Display, TEXT("Click attack accepted: %s; Target: %s"),
 		Result == ECombatClickResult::Hit ? TEXT("Hit") : TEXT("Miss"), *Target->GetName());
 
-	if (Result == ECombatClickResult::Miss || !IsValid(CombatRules.Get()))
+	if (Result == ECombatClickResult::Miss)
+	{
+		EnemyHitFeedback.Broadcast(Target->GetHitFeedbackAnchor(), {});
+		return true;
+	}
+	if (!IsValid(CombatRules.Get()))
 	{
 		return true;
 	}
@@ -1306,6 +1311,8 @@ float UCombatSession::ApplyResolvedDamageToEnemy(const ACombatEnemy* Target, flo
 
 	UE_LOG(LogCombatSession, Display, TEXT("Damage applied: %.2f; Target: %s; HP: %.2f/%.2f"),
 		AppliedDamage, *Target->GetName(), Attributes.GetCurrentHealth(), Attributes.GetMaxHealth());
+	// Позицию и потерю HP передаём до уведомления о смерти, которое может заменить противника.
+	EnemyHitFeedback.Broadcast(Target->GetHitFeedbackAnchor(), AppliedDamage);
 	Attributes.PublishDamage(PreviousHealth);
 	// При немедленном исходе меняем цель после завершения всех уведомлений о смерти.
 	ContinueAfterVictory();
@@ -1729,6 +1736,7 @@ void UCombatSession::Shutdown()
 	Enemy.Reset();
 	ParticipantHealthChanged.Broadcast();
 	ParticipantHealthChanged.Clear();
+	EnemyHitFeedback.Clear();
 	CurrencyBalancesChanged.Clear();
 	EncounterID.Invalidate();
 	EnemyDefinitionID = FPrimaryAssetId();

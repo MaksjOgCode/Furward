@@ -68,6 +68,9 @@ struct FCombatAbilitySlotSnapshot
 /** @brief Сообщает интерфейсу об изменении здоровья или смене доступных участников. */
 DECLARE_MULTICAST_DELEGATE(FCombatParticipantHealthChanged);
 
+/** @brief Передаёт позицию над целью и фактическую потерю HP. Пустое значение означает промах. */
+DECLARE_MULTICAST_DELEGATE_TwoParams(FCombatEnemyHitFeedback, const FVector&, TOptional<float>);
+
 /** @brief Сообщает HUD о доступном балансе после открытия профиля или начисления валют. */
 DECLARE_MULTICAST_DELEGATE(FCombatCurrencyBalancesChanged);
 
@@ -247,6 +250,9 @@ public:
 
 	/** @brief Даёт интерфейсу подписаться на обновления здоровья обоих участников. */
 	FCombatParticipantHealthChanged& OnParticipantHealthChanged() { return ParticipantHealthChanged; }
+
+	/** @brief Передаёт HUD подтверждённые промахи и попадания до замены цели. */
+	FCombatEnemyHitFeedback& OnEnemyHitFeedback() { return EnemyHitFeedback; }
 
 	/** @brief Читает баланс выбранной валюты из профиля текущего мира. */
 	int64 GetCurrencyBalanceForDisplay(FName CurrencyID) const;
@@ -782,6 +788,9 @@ private:
 
 	/** @brief Подписчики HUD на время жизни сессии. */
 	FCombatParticipantHealthChanged ParticipantHealthChanged;
+
+	/** @brief Событие попадания с потерей HP или промаха по текущему противнику. */
+	FCombatEnemyHitFeedback EnemyHitFeedback;
 
 	/** @brief Подписчики уведомлений о балансе валют для HUD. */
 	FCombatCurrencyBalancesChanged CurrencyBalancesChanged;

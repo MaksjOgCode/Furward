@@ -11,7 +11,10 @@
 #include "Combat/UI/CombatEnemyHealthWidget.h"
 #include "Combat/Framework/CombatPlayerController.h"
 #include "Combat/Session/CombatSession.h"
+#include "Blueprint/SlateBlueprintLibrary.h"
 #include "Components/Button.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
 #include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
 #include "Components/SizeBox.h"
@@ -96,6 +99,11 @@ bool UCombatRootWidget::ObserveSession(UCombatSession& Session)
 		return false;
 	}
 	HealthListener = Session.OnParticipantHealthChanged().AddUObject(this, &UCombatRootWidget::RefreshHealth);
+	HitFeedbackCanvas = Cast<UCanvasPanel>(General->GetRootWidget());
+	if (HitFeedbackCanvas.IsValid())
+	{
+		EnemyHitFeedbackListener = Session.OnEnemyHitFeedback().AddUObject(this, &UCombatRootWidget::ShowEnemyHitFeedback);
+	}
 	if (CurrencyBalanceText && !DisplayCurrencyID.IsNone())
 	{
 		CurrencyListener = Session.OnCurrencyBalancesChanged().AddUObject(this, &UCombatRootWidget::RefreshCurrencyBalance);
@@ -321,6 +329,7 @@ void UCombatRootWidget::StopObservingSession()
 	if (UCombatSession* Session = CombatSession.Get())
 	{
 		Session->OnParticipantHealthChanged().Remove(HealthListener);
+		Session->OnEnemyHitFeedback().Remove(EnemyHitFeedbackListener);
 		Session->OnCurrencyBalancesChanged().Remove(CurrencyListener);
 		Session->OnProgressionChanged().Remove(ProgressionListener);
 		Session->OnDefeatRecorded().Remove(DefeatListener);
@@ -361,6 +370,17 @@ void UCombatRootWidget::StopObservingSession()
 		AbilitySlotsPanel = nullptr;
 	}
 	AbilityControls.Reset();
+	for (const FHitFeedback& Feedback : ActiveHitFeedback)
+	{
+		if (UTextBlock* Label = Feedback.Label.Get())
+		{
+			Label->RemoveFromParent();
+		}
+	}
+	ActiveHitFeedback.Reset();
+	NextHitFeedbackLane = 0;
+	HitFeedbackCanvas.Reset();
+	EnemyHitFeedbackListener.Reset();
 
 	DefeatListener.Reset();
 	ExitSaveFailedListener.Reset();
@@ -499,6 +519,100 @@ void UCombatRootWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTim
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
 	RefreshAbilitySlots();
+	UpdateEnemyHitFeedback(InDeltaTime);
+}
+
+void UCombatRootWidget::ShowEnemyHitFeedback(const FVector& WorldAnchor, TOptional<float> AppliedDamage)
+{
+	UCanvasPanel* Canvas = HitFeedbackCanvas.Get();
+	if (!Canvas || !HeroHealth)
+	{
+		return;
+	}
+
+	constexpr int32 MaxLabels = 16;
+	if (ActiveHitFeedback.Num() >= MaxLabels)
+	{
+		if (UTextBlock* Oldest = ActiveHitFeedback[0].Label.Get())
+		{
+			Oldest->RemoveFromParent();
+		}
+		ActiveHitFeedback.RemoveAt(0);
+	}
+
+	const bool bDamaged = AppliedDamage.IsSet();
+	UTextBlock* Label = NewObject<UTextBlock>(Canvas);
+	FSlateFontInfo Font = HeroHealth->GetHealthNumberFont();
+	Font.Size = bDamaged ? 27 : 23;
+	Label->SetFont(Font);
+	Label->SetColorAndOpacity(FSlateColor(FLinearColor::FromSRGBColor(
+		bDamaged ? FColor(255, 213, 149) : FColor(219, 217, 207))));
+	Label->SetShadowColorAndOpacity(FLinearColor::FromSRGBColor(FColor(0x21, 0x1A, 0x13)));
+	Label->SetShadowOffset(FVector2D(1.0, 2.0));
+	Label->SetVisibility(ESlateVisibility::HitTestInvisible);
+	Label->SetRenderOpacity(0.0f);
+
+	FText Caption = LOCTEXT("EnemyAttackMiss", "MISS");
+	if (bDamaged)
+	{
+		FNumberFormattingOptions Format;
+		Format.SetUseGrouping(false).SetMaximumFractionalDigits(1);
+		Caption = AppliedDamage.GetValue() < 0.1f
+			? FText::Format(LOCTEXT("EnemyDamageBelowThreshold", "<{0}"), FText::AsNumber(0.1f, &Format))
+			: FText::AsNumber(AppliedDamage.GetValue(), &Format);
+	}
+	Label->SetText(Caption);
+
+	UCanvasPanelSlot* LabelSlot = Canvas->AddChildToCanvas(Label);
+	LabelSlot->SetAutoSize(true);
+	LabelSlot->SetAlignment(FVector2D(0.5, 1.0));
+	LabelSlot->SetZOrder(1);
+
+	constexpr float Lanes[] = {0.0f, -64.0f, 64.0f, -116.0f, 116.0f};
+	ActiveHitFeedback.Add({Label, WorldAnchor, Lanes[NextHitFeedbackLane]});
+	NextHitFeedbackLane = (NextHitFeedbackLane + 1) % UE_ARRAY_COUNT(Lanes);
+}
+
+void UCombatRootWidget::UpdateEnemyHitFeedback(float DeltaTime)
+{
+	if (ActiveHitFeedback.IsEmpty())
+	{
+		NextHitFeedbackLane = 0;
+		return;
+	}
+
+	constexpr float Lifetime = 0.65f;
+	const APlayerController* Controller = GetOwningPlayer();
+	const UCanvasPanel* Canvas = HitFeedbackCanvas.Get();
+	for (int32 Index = ActiveHitFeedback.Num() - 1; Index >= 0; --Index)
+	{
+		FHitFeedback& Feedback = ActiveHitFeedback[Index];
+		UTextBlock* Label = Feedback.Label.Get();
+		Feedback.Age += DeltaTime;
+		if (!Label || !Canvas || Feedback.Age >= Lifetime)
+		{
+			if (Label)
+			{
+				Label->RemoveFromParent();
+			}
+			ActiveHitFeedback.RemoveAt(Index, 1, EAllowShrinking::No);
+			continue;
+		}
+
+		FVector2D ScreenPosition;
+		if (!Controller || !Controller->ProjectWorldLocationToScreen(Feedback.WorldAnchor, ScreenPosition))
+		{
+			Label->SetRenderOpacity(0.0f);
+			continue;
+		}
+
+		FVector2D Position = FVector2D::ZeroVector;
+		USlateBlueprintLibrary::ScreenToWidgetLocal(this, Canvas->GetCachedGeometry(), ScreenPosition, Position);
+		const float Progress = Feedback.Age / Lifetime;
+		CastChecked<UCanvasPanelSlot>(Label->Slot)->SetPosition(
+			Position + FVector2D(Feedback.HorizontalOffset, -46.0f * Progress));
+		Label->SetRenderOpacity(FMath::Min(1.0f, (1.0f - Progress) / 0.65f));
+	}
 }
 
 void UCombatRootWidget::NativeDestruct()
