@@ -15,6 +15,7 @@ class UButton;
 class UWrapBox;
 class UCombatSession;
 class UCombatHeroHealthWidget;
+class UCombatEnemyHealthWidget;
 class UProgressBar;
 class UTextBlock;
 enum class ECombatNextStageState : uint8;
@@ -152,13 +153,9 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UCombatHeroHealthWidget> HeroHealth;
 
-	/** @brief Числовое здоровье врага из панели General. */
+	/** @brief Вложенная шкала текущей цели в панели General. */
 	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> EnemyHealthText;
-
-	/** @brief Доля HP врага из панели General. */
-	UPROPERTY(Transient)
-	TObjectPtr<UProgressBar> EnemyHealthBar;
+	TObjectPtr<UCombatEnemyHealthWidget> EnemyHealth;
 
 	/** @brief Вложенная панель WBP_Combat_Progression в General. */
 	UPROPERTY(Transient)

@@ -16,6 +16,7 @@
 class ACombatEnemy;
 class UFurwardLootDefinition;
 class UStaticMesh;
+class UTexture2D;
 
 /**
  * @brief Хранит данные одного вида, которые читают при создании противника.
@@ -71,7 +72,14 @@ public:
 	/** @brief Возвращает назначенный набор лута. Пустая ссылка оставляет победу без валютной награды. */
 	UFurwardLootDefinition* GetLootDefinition() const { return LootDefinition.Get(); }
 
+	/** @brief Возвращает текстуру портрета для боевого HUD при наличии. */
+	UTexture2D* GetPortrait() const { return Portrait.Get(); }
+
 private:
+	/** @brief Необязательный портрет вида противника для индикатора HP. */
+	UPROPERTY(EditAnywhere, Category = "Combat|HUD")
+	TObjectPtr<UTexture2D> Portrait;
+
 	/** @brief Ассет лута вида. Обычный мутант использует эту ссылку в экспедиции и фарме. */
 	UPROPERTY(EditAnywhere, Category = "Combat|Rewards")
 	TObjectPtr<UFurwardLootDefinition> LootDefinition;

@@ -10,6 +10,7 @@
 #include "CoreMinimal.h"
 #include "Combat/Participants/CombatBaseAttributes.h"
 #include "Combat/Session/CombatEncounterResult.h"
+#include "Engine/EngineTypes.h"
 #include "Engine/TimerHandle.h"
 #include "Misc/Optional.h"
 #include "Templates/SubclassOf.h"
@@ -30,6 +31,7 @@ class UFurwardProfileSubsystem;
 class UFurwardLootDefinition;
 class UFurwardSaveSubsystem;
 class UDataTable;
+class UTexture2D;
 struct FDataTableRowHandle;
 struct FCombatStageRow;
 
@@ -38,6 +40,13 @@ struct FCombatParticipantHealth
 {
 	float Current = 0.0f;
 	float Maximum = 0.0f;
+};
+
+/** @brief Снимок здоровья и портрета цели на время обновления HUD. */
+struct FCombatEnemyHealthView
+{
+	FCombatParticipantHealth Health;
+	UTexture2D* Portrait = nullptr;
 };
 
 /** @brief Данные настроенного слота героя для отображения в HUD. */
@@ -233,8 +242,8 @@ public:
 	/** @brief Возвращает здоровье героя для HUD, включая ноль после поражения. */
 	FCombatParticipantHealth GetHeroHealthForDisplay() const;
 
-	/** @brief Возвращает здоровье текущего врага для HUD, включая ноль после победы. */
-	FCombatParticipantHealth GetEnemyHealthForDisplay() const;
+	/** @brief Возвращает снимок цели для HUD, пока сессия удерживает действующего или погибшего противника. */
+	TOptional<FCombatEnemyHealthView> GetEnemyHealthForDisplay() const;
 
 	/** @brief Даёт интерфейсу подписаться на обновления здоровья обоих участников. */
 	FCombatParticipantHealthChanged& OnParticipantHealthChanged() { return ParticipantHealthChanged; }
@@ -661,12 +670,25 @@ private:
 	ACombatEnemy* SpawnEnemy(UWorld& World, const ACombatArena& Arena, const UCombatEnemyDefinition& Definition);
 
 	/**
-	 * @brief Регистрирует актор, выдаёт столкновению новый EncounterID и подписывается на смерть.
+	 * @brief Регистрирует актора, назначает EncounterID и подключает события здоровья и жизненного цикла.
 	 * @param[in,out] SpawnedEnemy Актор, созданный в постоянном уровне.
 	 * @param[in] Definition Описание вида, применённое при спауне актора.
 	 * @post Ссылка указывает на нового противника, а результат предыдущего столкновения очищен.
 	 */
 	void RegisterEnemy(ACombatEnemy& SpawnedEnemy, const UCombatEnemyDefinition& Definition);
+
+	/** @brief Связывает события зарегистрированного противника с сессией. */
+	void ObserveEnemy(ACombatEnemy& CurrentEnemy);
+
+	/** @brief Отписывает сессию от событий экземпляра перед заменой или выходом. */
+	void StopObservingEnemy(ACombatEnemy& CurrentEnemy);
+
+	/** @brief Удаляет наблюдаемого противника и восстанавливает подписки при отказе Destroy(). */
+	bool DestroyObservedEnemy(ACombatEnemy& CurrentEnemy);
+
+	/** @brief Скрывает цель по завершении её жизни вне штатной замены. */
+	UFUNCTION()
+	void HandleEnemyEndPlay(AActor* Actor, EEndPlayReason::Type EndPlayReason);
 
 	/**
 	 * @brief Принимает смерть текущего противника и копирует гарантированные валюты в результат.
@@ -727,6 +749,10 @@ private:
 	/** @brief Лут текущего вида. При победе сессия копирует результат до удаления актора. */
 	UPROPERTY(Transient)
 	TObjectPtr<UFurwardLootDefinition> EnemyLoot;
+
+	/** @brief Портрет зарегистрированного противника на время его отображения. */
+	UPROPERTY(Transient)
+	TObjectPtr<UTexture2D> EnemyPortrait;
 
 	/** @brief Показывает, относится ли текущий экземпляр врага к описанию босса этапа. */
 	bool bCurrentEnemyIsBoss = false;

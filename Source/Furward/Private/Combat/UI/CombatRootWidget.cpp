@@ -8,6 +8,7 @@
 #include "Combat/UI/CombatRootWidget.h"
 #include "Combat/UI/CombatAbilitySlotButton.h"
 #include "Combat/UI/CombatHeroHealthWidget.h"
+#include "Combat/UI/CombatEnemyHealthWidget.h"
 #include "Combat/Framework/CombatPlayerController.h"
 #include "Combat/Session/CombatSession.h"
 #include "Components/Button.h"
@@ -20,22 +21,6 @@
 
 namespace
 {
-/** @brief Обновляет индикатор участника или прячет его до получения начального HP. */
-void UpdateHealthIndicator(UTextBlock& Text, UProgressBar& Bar, const FCombatParticipantHealth& Health, const FText& Pattern)
-{
-	if (Health.Maximum <= 0.0f)
-	{
-		Text.SetVisibility(ESlateVisibility::Collapsed);
-		Bar.SetVisibility(ESlateVisibility::Collapsed);
-		return;
-	}
-
-	Text.SetText(FText::Format(Pattern, FText::AsNumber(Health.Current), FText::AsNumber(Health.Maximum)));
-	Bar.SetPercent(Health.Current / Health.Maximum);
-	Text.SetVisibility(ESlateVisibility::HitTestInvisible);
-	Bar.SetVisibility(ESlateVisibility::HitTestInvisible);
-}
-
 /** @brief Подбирает локализованную подпись к состоянию босса. */
 FText GetBossStatusText(ECombatBossStatus Status)
 {
@@ -62,9 +47,8 @@ bool UCombatRootWidget::ObserveSession(UCombatSession& Session)
 	}
 
 	HeroHealth = Cast<UCombatHeroHealthWidget>(General->GetWidgetFromName(TEXT("HeroHealth")));
-	EnemyHealthText = Cast<UTextBlock>(General->GetWidgetFromName(TEXT("EnemyHealthText")));
-	EnemyHealthBar = Cast<UProgressBar>(General->GetWidgetFromName(TEXT("EnemyHealthBar")));
-	if (!HeroHealth || !EnemyHealthText || !EnemyHealthBar)
+	EnemyHealth = Cast<UCombatEnemyHealthWidget>(General->GetWidgetFromName(TEXT("EnemyHealth")));
+	if (!HeroHealth || !EnemyHealth)
 	{
 		return false;
 	}
@@ -381,6 +365,11 @@ void UCombatRootWidget::StopObservingSession()
 	DefeatListener.Reset();
 	ExitSaveFailedListener.Reset();
 	HeroHealth = nullptr;
+	if (EnemyHealth)
+	{
+		EnemyHealth->ClearTarget();
+		EnemyHealth = nullptr;
+	}
 	HealthListener.Reset();
 	CurrencyListener.Reset();
 	ProgressionListener.Reset();
@@ -524,7 +513,14 @@ void UCombatRootWidget::RefreshHealth()
 	{
 		const FCombatParticipantHealth Health = Session->GetHeroHealthForDisplay();
 		HeroHealth->SetHealth(Health.Current, Health.Maximum);
-		UpdateHealthIndicator(*EnemyHealthText, *EnemyHealthBar, Session->GetEnemyHealthForDisplay(), LOCTEXT("EnemyHP", "Противник  {0}/{1}"));
+		if (const TOptional<FCombatEnemyHealthView> Target = Session->GetEnemyHealthForDisplay())
+		{
+			EnemyHealth->SetTarget(Target->Health.Current, Target->Health.Maximum, Target->Portrait);
+		}
+		else
+		{
+			EnemyHealth->ClearTarget();
+		}
 	}
 }
 

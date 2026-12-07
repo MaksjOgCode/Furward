@@ -6,6 +6,7 @@
  */
 
 #include "Combat/UI/CombatHeroHealthWidget.h"
+#include "Combat/UI/CombatHealthReadout.h"
 #include "Components/Image.h"
 #include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
@@ -34,17 +35,12 @@ FHeroHealthPalette ChoosePalette(float Fraction)
 
 void UCombatHeroHealthWidget::SetHealth(float CurrentHealth, float MaxHealth)
 {
-	const float Maximum = FMath::IsFinite(MaxHealth) && MaxHealth > 0.0f ? MaxHealth : 0.0f;
-	const float Current = FMath::IsFinite(CurrentHealth) ? FMath::Clamp(CurrentHealth, 0.0f, Maximum) : 0.0f;
-	const float Fraction = Maximum > 0.0f ? Current / Maximum : 0.0f;
-	const FHeroHealthPalette Palette = ChoosePalette(Fraction);
+	const FCombatHealthReadout Readout = FCombatHealthReadout::FromHealth(CurrentHealth, MaxHealth);
+	const FHeroHealthPalette Palette = ChoosePalette(Readout.Fraction);
 
-	HealthFill->SetPercent(Fraction);
+	HealthFill->SetPercent(Readout.Fraction);
 	HealthFill->SetFillColorAndOpacity(FLinearColor::FromSRGBColor(Palette.Fill));
 	HealthLens->SetColorAndOpacity(FLinearColor::FromSRGBColor(Palette.Lens));
 
-	FNumberFormattingOptions Format;
-	Format.SetUseGrouping(false).SetMaximumFractionalDigits(0).SetRoundingMode(ERoundingMode::HalfFromZero);
-	HealthValue->SetText(FText::Format(NSLOCTEXT("FurwardCombatHUD", "HeroHealthValue", "{0}/{1}"),
-		FText::AsNumber(Current, &Format), FText::AsNumber(Maximum, &Format)));
+	HealthValue->SetText(Readout.Text);
 }

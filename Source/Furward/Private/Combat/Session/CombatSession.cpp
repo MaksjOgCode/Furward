@@ -21,6 +21,7 @@
 #include "Engine/Level.h"
 #include "Engine/LevelStreamingDynamic.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/CoreDelegates.h"
@@ -412,18 +413,16 @@ bool UCombatSession::ClearStageEnemy()
 {
 	if (ACombatEnemy* PreviousEnemy = Enemy.Get())
 	{
-		UCombatAttributesComponent& Attributes = PreviousEnemy->GetAttributes();
-		if (!PreviousEnemy->Destroy())
+		if (!DestroyObservedEnemy(*PreviousEnemy))
 		{
 			return false;
 		}
-		Attributes.OnDeath().RemoveAll(this);
-		Attributes.OnHealthChanged().RemoveAll(this);
 	}
 	Enemy.Reset();
 	EncounterID.Invalidate();
 	EnemyDefinitionID = FPrimaryAssetId();
 	EnemyLoot = nullptr;
+	EnemyPortrait = nullptr;
 	EncounterResult.Reset();
 	bEncounterResultApplied = false;
 	bCurrentEnemyIsBoss = false;
@@ -926,16 +925,56 @@ void UCombatSession::RegisterEnemy(ACombatEnemy& SpawnedEnemy, const UCombatEnem
 	EncounterID = FGuid::NewGuid();
 	EnemyDefinitionID = Definition.GetPrimaryAssetId();
 	EnemyLoot = Definition.GetLootDefinition();
+	EnemyPortrait = Definition.GetPortrait();
 	const FCombatStageRow* Stage = GetActiveStage();
 	bCurrentEnemyIsBoss = Stage && Stage->Boss.Get() == &Definition;
 	EncounterResult.Reset();
 	bEncounterResultApplied = false;
-	UCombatAttributesComponent& EnemyAttributes = SpawnedEnemy.GetAttributes();
-	EnemyAttributes.OnDeath().AddUObject(this, &UCombatSession::HandleEnemyDeath);
-	EnemyAttributes.OnHealthChanged().AddUObject(this, &UCombatSession::HandleParticipantHealthChanged);
+	ObserveEnemy(SpawnedEnemy);
+	ParticipantHealthChanged.Broadcast();
 	if (bCurrentEnemyIsBoss)
 	{
 		ProgressionChanged.Broadcast();
+	}
+}
+
+void UCombatSession::ObserveEnemy(ACombatEnemy& CurrentEnemy)
+{
+	UCombatAttributesComponent& Attributes = CurrentEnemy.GetAttributes();
+	Attributes.OnDeath().AddUObject(this, &UCombatSession::HandleEnemyDeath);
+	Attributes.OnHealthChanged().AddUObject(this, &UCombatSession::HandleParticipantHealthChanged);
+	CurrentEnemy.OnEndPlay.AddUniqueDynamic(this, &UCombatSession::HandleEnemyEndPlay);
+}
+
+void UCombatSession::StopObservingEnemy(ACombatEnemy& CurrentEnemy)
+{
+	UCombatAttributesComponent& Attributes = CurrentEnemy.GetAttributes();
+	Attributes.OnDeath().RemoveAll(this);
+	Attributes.OnHealthChanged().RemoveAll(this);
+	CurrentEnemy.OnEndPlay.RemoveDynamic(this, &UCombatSession::HandleEnemyEndPlay);
+}
+
+bool UCombatSession::DestroyObservedEnemy(ACombatEnemy& CurrentEnemy)
+{
+	StopObservingEnemy(CurrentEnemy);
+	if (CurrentEnemy.Destroy())
+	{
+		return true;
+	}
+	ObserveEnemy(CurrentEnemy);
+	return false;
+}
+
+void UCombatSession::HandleEnemyEndPlay(AActor* Actor, EEndPlayReason::Type /*EndPlayReason*/)
+{
+	ACombatEnemy* EndingEnemy = CastChecked<ACombatEnemy>(Actor);
+	StopObservingEnemy(*EndingEnemy);
+	if (Enemy.HasSameIndexAndSerialNumber(TWeakObjectPtr<ACombatEnemy>(EndingEnemy)))
+	{
+		Enemy.Reset();
+		EnemyPortrait = nullptr;
+		StopEnemyAttacks();
+		ParticipantHealthChanged.Broadcast();
 	}
 }
 
@@ -1005,13 +1044,12 @@ FCombatParticipantHealth UCombatSession::GetHeroHealthForDisplay() const
 	return {};
 }
 
-FCombatParticipantHealth UCombatSession::GetEnemyHealthForDisplay() const
+TOptional<FCombatEnemyHealthView> UCombatSession::GetEnemyHealthForDisplay() const
 {
-	const ACombatEnemy* CurrentEnemy = Enemy.Get();
-	if (CurrentEnemy)
+	if (const ACombatEnemy* CurrentEnemy = Enemy.Get())
 	{
 		const UCombatAttributesComponent& Attributes = CurrentEnemy->GetAttributes();
-		return {Attributes.GetCurrentHealth(), Attributes.GetMaxHealth()};
+		return FCombatEnemyHealthView{{Attributes.GetCurrentHealth(), Attributes.GetMaxHealth()}, EnemyPortrait.Get()};
 	}
 	return {};
 }
@@ -1129,15 +1167,11 @@ bool UCombatSession::ReplaceCurrentEnemy(const UCombatEnemyDefinition& Definitio
 		return false;
 	}
 
-	UCombatAttributesComponent& PreviousAttributes = PreviousEnemy->GetAttributes();
-	if (!PreviousEnemy->Destroy())
+	if (!DestroyObservedEnemy(*PreviousEnemy))
 	{
 		NextEnemy->Destroy();
 		return false;
 	}
-	// Destroy удаляет актора из мира, а его UObject и компоненты освобождает сборщик мусора.
-	PreviousAttributes.OnDeath().RemoveAll(this);
-	PreviousAttributes.OnHealthChanged().RemoveAll(this);
 	NextAttributes.SetInitialAttributes(EnemyBase, EnemyBase.MaxHealth);
 	RegisterEnemy(*NextEnemy, Definition);
 
@@ -1635,9 +1669,7 @@ void UCombatSession::Shutdown()
 	}
 	if (ACombatEnemy* CurrentEnemy = Enemy.Get())
 	{
-		UCombatAttributesComponent& Attributes = CurrentEnemy->GetAttributes();
-		Attributes.OnDeath().RemoveAll(this);
-		Attributes.OnHealthChanged().RemoveAll(this);
+		StopObservingEnemy(*CurrentEnemy);
 	}
 
 	Hero.Reset();
@@ -1648,6 +1680,7 @@ void UCombatSession::Shutdown()
 	EncounterID.Invalidate();
 	EnemyDefinitionID = FPrimaryAssetId();
 	EnemyLoot = nullptr;
+	EnemyPortrait = nullptr;
 	bCurrentEnemyIsBoss = false;
 	EncounterResult.Reset();
 	bEncounterResultApplied = false;
