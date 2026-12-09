@@ -172,10 +172,6 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UUserWidget> Farm;
 
-	/** @brief Название активного этапа в панели режима фарма. */
-	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> FarmStageText;
-
 	/** @brief Команда возврата из фарма в текущую экспедицию. */
 	UPROPERTY(Transient)
 	TObjectPtr<UButton> ReturnToExpeditionButton;

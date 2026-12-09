@@ -78,10 +78,9 @@ bool UCombatRootWidget::ObserveSession(UCombatSession& Session)
 	}
 
 	Farm = Cast<UUserWidget>(General->GetWidgetFromName(TEXT("Farm")));
-	FarmStageText = Farm ? Cast<UTextBlock>(Farm->GetWidgetFromName(TEXT("FarmStageText"))) : nullptr;
 	ReturnToExpeditionButton = Farm ? Cast<UButton>(Farm->GetWidgetFromName(TEXT("ReturnToExpeditionButton"))) : nullptr;
 	FarmStatusText = Farm ? Cast<UTextBlock>(Farm->GetWidgetFromName(TEXT("FarmStatusText"))) : nullptr;
-	if ((Farm && !FarmStageText) || (ReturnToExpeditionButton && !FarmStatusText) ||
+	if ((Farm && (!ReturnToExpeditionButton || !FarmStatusText)) ||
 		!BindDefeatControls() || !BindLeaveControls())
 	{
 		return false;
@@ -280,6 +279,12 @@ void UCombatRootWidget::HandleEnterFarm()
 
 void UCombatRootWidget::HandleReturnToExpedition()
 {
+	if (!Farm->IsVisible() || !ReturnToExpeditionButton->GetIsEnabled())
+	{
+		return;
+	}
+
+	ReturnToExpeditionButton->SetIsEnabled(false);
 	ACombatPlayerController* Controller = GetOwningPlayer<ACombatPlayerController>();
 	const UCombatSession* Session = CombatSession.Get();
 	const bool bRetry = Session && Session->GetProgressionForDisplay().NextStageState == ECombatNextStageState::EncounterFailed;
@@ -288,6 +293,7 @@ void UCombatRootWidget::HandleReturnToExpedition()
 		return;
 	}
 
+	ReturnToExpeditionButton->SetIsEnabled(true);
 	FarmStatusText->SetText(bRetry ? LOCTEXT("RetryFarmEncounterFailed", "Не удалось повторить подготовку боя.") :
 		LOCTEXT("ReturnToExpeditionFailed", "Не удалось продолжить экспедицию. Повтори попытку."));
 	FarmStatusText->SetVisibility(ESlateVisibility::HitTestInvisible);
@@ -675,7 +681,6 @@ void UCombatRootWidget::RefreshProgression()
 		Farm->SetVisibility(bShowFarm ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 		if (bShowFarm)
 		{
-			FarmStageText->SetText(FText::Format(LOCTEXT("FarmStage", "Этап {0}"), FText::FromName(Snapshot.StageID)));
 			if (ReturnToExpeditionButton)
 			{
 				ReturnToExpeditionButton->SetIsEnabled(bEncounterFailed || Session->CanReturnToExpedition());
