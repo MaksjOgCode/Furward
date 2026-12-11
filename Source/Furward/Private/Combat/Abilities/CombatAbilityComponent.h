@@ -19,6 +19,21 @@ class UCombatEffect;
 class UCombatSession;
 enum class ECombatEffectModifier : uint8;
 
+/** @brief Результат команды слота для сессии и обратной связи HUD. */
+enum class ECombatAbilityActivationResult : uint8
+{
+	Rejected,
+	OnCooldown,
+	Activated
+};
+
+/** @brief Остаток и полная длительность одного запущенного таймера. */
+struct FCombatAbilityCooldown
+{
+	float Remaining = 0.0f;
+	float Duration = 0.0f;
+};
+
 /** @brief Связывает настройки слота, его экземпляр эффекта и таймер кулдауна. */
 USTRUCT()
 struct FCombatAbilitySlot
@@ -47,8 +62,8 @@ public:
 	/** @brief Создаёт экземпляры способностей из настроек, сохраняя индексы пустых слотов. */
 	void ConfigureSlots(const TArray<TObjectPtr<UCombatAbilityDefinition>>& Definitions);
 
-	/** @brief Выполняет эффект готового слота. Индекс отсчитывается с нуля. */
-	bool TryActivateSlot(int32 SlotIndex, UCombatSession& Session);
+	/** @brief Проверяет кулдаун и разрешение сессии перед эффектом слота с индексом от нуля. */
+	ECombatAbilityActivationResult TryActivateSlot(int32 SlotIndex, UCombatSession& Session, bool bSessionAllowsActivation);
 
 	/**
 	 * @brief Создаёт один периодический эффект на экземпляр способности.
@@ -65,8 +80,8 @@ public:
 	/** @brief Возвращает описание настроенного слота. Пустой или недействительный слот даёт nullptr. */
 	const UCombatAbilityDefinition* GetSlotDefinition(int32 SlotIndex) const;
 
-	/** @brief Читает остаток кулдауна из таймера, включая приостановленный. Без кулдауна возвращает ноль. */
-	float GetSlotCooldownRemaining(int32 SlotIndex) const;
+	/** @brief Читает параметры текущего кулдауна из таймера, включая приостановленный. Без таймера возвращает нули. */
+	FCombatAbilityCooldown GetSlotCooldown(int32 SlotIndex) const;
 
 	/** @brief Возвращает остаток активного эффекта способности в слоте. Без эффекта возвращает ноль. */
 	float GetSlotEffectRemaining(int32 SlotIndex) const;

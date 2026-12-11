@@ -9,13 +9,13 @@
 #include "Combat/UI/CombatAbilitySlotButton.h"
 #include "Combat/UI/CombatHeroHealthWidget.h"
 #include "Combat/UI/CombatEnemyHealthWidget.h"
+#include "Combat/UI/CombatProgressionWidget.h"
 #include "Combat/Framework/CombatPlayerController.h"
 #include "Combat/Session/CombatSession.h"
 #include "Blueprint/SlateBlueprintLibrary.h"
 #include "Components/Button.h"
 #include "Components/CanvasPanel.h"
 #include "Components/CanvasPanelSlot.h"
-#include "Components/ProgressBar.h"
 #include "Components/TextBlock.h"
 #include "Components/SizeBox.h"
 #include "Components/WrapBox.h"
@@ -24,21 +24,8 @@
 
 namespace
 {
-/** @brief Подбирает локализованную подпись к состоянию босса. */
-FText GetBossStatusText(ECombatBossStatus Status)
-{
-	switch (Status)
-	{
-	case ECombatBossStatus::Available:
-		return LOCTEXT("BossAvailable", "Босс открыт");
-	case ECombatBossStatus::OnArena:
-		return LOCTEXT("BossOnArena", "Босс на арене");
-	case ECombatBossStatus::Defeated:
-		return LOCTEXT("BossDefeated", "Босс побеждён");
-	default:
-		return LOCTEXT("BossLocked", "Босс закрыт");
-	}
-}
+const FName ScrapCurrencyID(TEXT("Scrap"));
+
 }
 
 bool UCombatRootWidget::ObserveSession(UCombatSession& Session)
@@ -56,32 +43,27 @@ bool UCombatRootWidget::ObserveSession(UCombatSession& Session)
 		return false;
 	}
 
+	CurrencyBalancePanel = General->GetWidgetFromName(TEXT("CurrencyBalance"));
 	CurrencyBalanceText = Cast<UTextBlock>(General->GetWidgetFromName(TEXT("CurrencyBalanceText")));
-	Progression = Cast<UUserWidget>(General->GetWidgetFromName(TEXT("Progression")));
+	if (UWidget* ScrapIcon = General->GetWidgetFromName(TEXT("ScrapIcon")); ScrapIcon && DisplayCurrencyID != ScrapCurrencyID)
+	{
+		ScrapIcon->SetVisibility(ESlateVisibility::Collapsed);
+	}
+	Progression = Cast<UCombatProgressionWidget>(General->GetWidgetFromName(TEXT("Progression")));
 	if (Progression)
 	{
-		StageText = Cast<UTextBlock>(Progression->GetWidgetFromName(TEXT("StageText")));
-		ExpeditionClearText = Cast<UTextBlock>(Progression->GetWidgetFromName(TEXT("ExpeditionClearText")));
-		ExpeditionClearBar = Cast<UProgressBar>(Progression->GetWidgetFromName(TEXT("ExpeditionClearBar")));
-		BossStatusText = Cast<UTextBlock>(Progression->GetWidgetFromName(TEXT("BossStatusText")));
-		if (!StageText || !ExpeditionClearText || !ExpeditionClearBar || !BossStatusText)
+		RetryCombatProgressButton = Cast<UButton>(Progression->GetWidgetFromName(TEXT("RetryCombatProgressButton")));
+		CombatProgressStatusText = Cast<UTextBlock>(Progression->GetWidgetFromName(TEXT("CombatProgressStatusText")));
+		if (RetryCombatProgressButton)
 		{
-			return false;
-		}
-
-		NextStageButton = Cast<UButton>(Progression->GetWidgetFromName(TEXT("NextStageButton")));
-		NextStageStatusText = Cast<UTextBlock>(Progression->GetWidgetFromName(TEXT("NextStageStatusText")));
-		if (NextStageButton)
-		{
-			NextStageButton->OnClicked.AddUniqueDynamic(this, &UCombatRootWidget::HandleNextStage);
+			RetryCombatProgressButton->OnClicked.AddUniqueDynamic(this, &UCombatRootWidget::HandleRetryCombatProgress);
 		}
 	}
 
 	Farm = Cast<UUserWidget>(General->GetWidgetFromName(TEXT("Farm")));
-	FarmStageText = Farm ? Cast<UTextBlock>(Farm->GetWidgetFromName(TEXT("FarmStageText"))) : nullptr;
 	ReturnToExpeditionButton = Farm ? Cast<UButton>(Farm->GetWidgetFromName(TEXT("ReturnToExpeditionButton"))) : nullptr;
 	FarmStatusText = Farm ? Cast<UTextBlock>(Farm->GetWidgetFromName(TEXT("FarmStatusText"))) : nullptr;
-	if ((Farm && !FarmStageText) || (ReturnToExpeditionButton && !FarmStatusText) ||
+	if ((Farm && (!ReturnToExpeditionButton || !FarmStatusText)) ||
 		!BindDefeatControls() || !BindLeaveControls())
 	{
 		return false;
@@ -99,6 +81,18 @@ bool UCombatRootWidget::ObserveSession(UCombatSession& Session)
 		return false;
 	}
 	HealthListener = Session.OnParticipantHealthChanged().AddUObject(this, &UCombatRootWidget::RefreshHealth);
+	if (UCanvasPanel* Canvas = Cast<UCanvasPanel>(AbilitySlotsPanel->GetParent()))
+	{
+		AbilityCooldownNotice = NewObject<UTextBlock>(Canvas, TEXT("AbilityCooldownNotice"));
+		CooldownNoticeAppearance.TextStyle.ApplyTo(*AbilityCooldownNotice, HeroHealth->GetHealthNumberFont());
+		AbilityCooldownNotice->SetText(CooldownNoticeAppearance.Message);
+		AbilityCooldownNotice->SetVisibility(ESlateVisibility::Collapsed);
+		UCanvasPanelSlot* NoticeSlot = Canvas->AddChildToCanvas(AbilityCooldownNotice);
+		NoticeSlot->SetAutoSize(true);
+		NoticeSlot->SetAlignment(FVector2D(0.5, 1.0));
+		NoticeSlot->SetZOrder(CastChecked<UCanvasPanelSlot>(AbilitySlotsPanel->Slot)->GetZOrder() + 1);
+		AbilityCooldownListener = Session.OnAbilityCooldownRejected().AddUObject(this, &UCombatRootWidget::ShowAbilityCooldownNotice);
+	}
 	HitFeedbackCanvas = Cast<UCanvasPanel>(General->GetRootWidget());
 	if (HitFeedbackCanvas.IsValid())
 	{
@@ -135,11 +129,10 @@ bool UCombatRootWidget::BindDefeatControls()
 		return true;
 	}
 
-	DefeatEnemyHealthText = Cast<UTextBlock>(DefeatWindow->GetWidgetFromName(TEXT("DefeatEnemyHealthText")));
-	DefeatProgressText = Cast<UTextBlock>(DefeatWindow->GetWidgetFromName(TEXT("DefeatProgressText")));
+	DefeatScrapAmount = Cast<UTextBlock>(DefeatWindow->GetWidgetFromName(TEXT("DefeatScrapAmount")));
 	EvacuationStatusText = Cast<UTextBlock>(DefeatWindow->GetWidgetFromName(TEXT("EvacuationStatusText")));
 	EvacuateButton = Cast<UButton>(DefeatWindow->GetWidgetFromName(TEXT("EvacuateButton")));
-	if (!DefeatEnemyHealthText || !DefeatProgressText || !EvacuationStatusText || !EvacuateButton)
+	if (!DefeatScrapAmount || !EvacuationStatusText || !EvacuateButton)
 	{
 		return false;
 	}
@@ -157,7 +150,8 @@ bool UCombatRootWidget::BindDefeatControls()
 void UCombatRootWidget::ShowDefeat()
 {
 	const UCombatSession* Session = CombatSession.Get();
-	if (!DefeatWindow || !Session || Session->GetPhase() != ECombatPhase::Defeated)
+	if (!DefeatWindow || DefeatWindow->GetVisibility() == ESlateVisibility::Visible ||
+		!Session || Session->GetPhase() != ECombatPhase::Defeated)
 	{
 		return;
 	}
@@ -168,21 +162,12 @@ void UCombatRootWidget::ShowDefeat()
 		return;
 	}
 
-	DefeatEnemyHealthText->SetText(FText::Format(LOCTEXT("DefeatEnemyHealth", "HP противника: {0}/{1}"),
-		FText::AsNumber(Defeat->EnemyCurrentHealth), FText::AsNumber(Defeat->EnemyMaxHealth)));
-	const FCombatProgressionSnapshot Progress = Session->GetProgressionForDisplay();
-	if (Progress.RequiredClears > 0)
-	{
-		DefeatProgressText->SetText(FText::Format(LOCTEXT("DefeatProgress", "Зачистка: {0}/{1}"),
-			FText::AsNumber(Progress.ClearedEnemies), FText::AsNumber(Progress.RequiredClears)));
-	}
-	DefeatProgressText->SetVisibility(Progress.RequiredClears > 0 ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+	DefeatScrapAmount->SetText(FText::Format(LOCTEXT("DefeatScrapEarned", "+{0}"), FText::AsNumber(Defeat->ScrapEarned)));
 	EvacuationStatusText->SetText(FText::GetEmpty());
 	EvacuateButton->SetIsEnabled(true);
 	if (EnterFarmButton)
 	{
-		EnterFarmButton->SetVisibility(Session->CanEnterFarm() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-		EnterFarmButton->SetIsEnabled(true);
+		EnterFarmButton->SetIsEnabled(Session->CanEnterFarm());
 	}
 	if (LeaveButton)
 	{
@@ -193,6 +178,24 @@ void UCombatRootWidget::ShowDefeat()
 		ReturnToExpeditionButton->SetIsEnabled(false);
 	}
 	DefeatWindow->SetVisibility(ESlateVisibility::Visible);
+	if (ACombatPlayerController* Controller = GetOwningPlayer<ACombatPlayerController>())
+	{
+		Controller->SetCombatInputMode(EvacuateButton);
+	}
+}
+
+void UCombatRootWidget::HideDefeat()
+{
+	if (!DefeatWindow || DefeatWindow->GetVisibility() != ESlateVisibility::Visible)
+	{
+		return;
+	}
+
+	DefeatWindow->SetVisibility(ESlateVisibility::Collapsed);
+	if (ACombatPlayerController* Controller = GetOwningPlayer<ACombatPlayerController>())
+	{
+		Controller->SetCombatInputMode();
+	}
 }
 
 bool UCombatRootWidget::BindLeaveControls()
@@ -256,22 +259,43 @@ void UCombatRootWidget::HandleConfirmLeave()
 
 void UCombatRootWidget::HandleEvacuate()
 {
-	if (SubmitExit(*EvacuateButton, *EvacuationStatusText) && EnterFarmButton)
+	if (DefeatWindow->GetVisibility() != ESlateVisibility::Visible || !EvacuateButton->GetIsEnabled())
+	{
+		return;
+	}
+
+	if (EnterFarmButton)
 	{
 		EnterFarmButton->SetIsEnabled(false);
+	}
+	if (!SubmitExit(*EvacuateButton, *EvacuationStatusText) && EnterFarmButton)
+	{
+		const UCombatSession* Session = CombatSession.Get();
+		EnterFarmButton->SetIsEnabled(Session && Session->CanEnterFarm());
 	}
 }
 
 void UCombatRootWidget::HandleEnterFarm()
 {
-	ACombatPlayerController* Controller = GetOwningPlayer<ACombatPlayerController>();
-	if (!Controller || !Controller->RequestEnterFarm())
+	if (DefeatWindow->GetVisibility() != ESlateVisibility::Visible || !EnterFarmButton->GetIsEnabled())
 	{
-		EvacuationStatusText->SetText(LOCTEXT("EnterFarmFailed", "Не удалось начать фарм. Повтори попытку."));
 		return;
 	}
 
-	DefeatWindow->SetVisibility(ESlateVisibility::Collapsed);
+	EvacuateButton->SetIsEnabled(false);
+	EnterFarmButton->SetIsEnabled(false);
+	ACombatPlayerController* Controller = GetOwningPlayer<ACombatPlayerController>();
+	if (!Controller || !Controller->RequestEnterFarm())
+	{
+		const UCombatSession* Session = CombatSession.Get();
+		EvacuationStatusText->SetText(LOCTEXT("EnterFarmFailed", "Не удалось начать фарм. Повтори попытку."));
+		EvacuateButton->SetIsEnabled(true);
+		EnterFarmButton->SetIsEnabled(Session && Session->CanEnterFarm());
+		EvacuateButton->SetUserFocus(GetOwningPlayer());
+		return;
+	}
+
+	HideDefeat();
 	if (LeaveButton)
 	{
 		LeaveButton->SetIsEnabled(true);
@@ -280,14 +304,21 @@ void UCombatRootWidget::HandleEnterFarm()
 
 void UCombatRootWidget::HandleReturnToExpedition()
 {
-	ACombatPlayerController* Controller = GetOwningPlayer<ACombatPlayerController>();
-	const UCombatSession* Session = CombatSession.Get();
-	const bool bRetry = Session && Session->GetProgressionForDisplay().NextStageState == ECombatNextStageState::EncounterFailed;
-	if (Controller && (bRetry ? Controller->RequestNextStage(NAME_None) : Controller->RequestReturnToExpedition()))
+	if (!Farm->IsVisible() || !ReturnToExpeditionButton->GetIsEnabled())
 	{
 		return;
 	}
 
+	ReturnToExpeditionButton->SetIsEnabled(false);
+	ACombatPlayerController* Controller = GetOwningPlayer<ACombatPlayerController>();
+	const UCombatSession* Session = CombatSession.Get();
+	const bool bRetry = Session && Session->GetProgressionForDisplay().NextStageState == ECombatNextStageState::EncounterFailed;
+	if (Controller && (bRetry ? Controller->RetryCombatProgress() : Controller->RequestReturnToExpedition()))
+	{
+		return;
+	}
+
+	ReturnToExpeditionButton->SetIsEnabled(true);
 	FarmStatusText->SetText(bRetry ? LOCTEXT("RetryFarmEncounterFailed", "Не удалось повторить подготовку боя.") :
 		LOCTEXT("ReturnToExpeditionFailed", "Не удалось продолжить экспедицию. Повтори попытку."));
 	FarmStatusText->SetVisibility(ESlateVisibility::HitTestInvisible);
@@ -315,6 +346,7 @@ void UCombatRootWidget::HandleExitSaveFailed()
 	{
 		EvacuationStatusText->SetText(LOCTEXT("EvacuationSaveFailed", "Не удалось сохранить. Повтори эвакуацию."));
 		EvacuateButton->SetIsEnabled(true);
+		EvacuateButton->SetUserFocus(GetOwningPlayer());
 	}
 	else if (LeaveConfirmation && LeaveConfirmation->GetVisibility() == ESlateVisibility::Visible)
 	{
@@ -326,10 +358,12 @@ void UCombatRootWidget::HandleExitSaveFailed()
 
 void UCombatRootWidget::StopObservingSession()
 {
+	HideDefeat();
 	if (UCombatSession* Session = CombatSession.Get())
 	{
 		Session->OnParticipantHealthChanged().Remove(HealthListener);
 		Session->OnEnemyHitFeedback().Remove(EnemyHitFeedbackListener);
+		Session->OnAbilityCooldownRejected().Remove(AbilityCooldownListener);
 		Session->OnCurrencyBalancesChanged().Remove(CurrencyListener);
 		Session->OnProgressionChanged().Remove(ProgressionListener);
 		Session->OnDefeatRecorded().Remove(DefeatListener);
@@ -352,9 +386,9 @@ void UCombatRootWidget::StopObservingSession()
 	{
 		EvacuateButton->OnClicked.RemoveDynamic(this, &UCombatRootWidget::HandleEvacuate);
 	}
-	if (NextStageButton)
+	if (RetryCombatProgressButton)
 	{
-		NextStageButton->OnClicked.RemoveDynamic(this, &UCombatRootWidget::HandleNextStage);
+		RetryCombatProgressButton->OnClicked.RemoveDynamic(this, &UCombatRootWidget::HandleRetryCombatProgress);
 	}
 	if (EnterFarmButton)
 	{
@@ -370,6 +404,13 @@ void UCombatRootWidget::StopObservingSession()
 		AbilitySlotsPanel = nullptr;
 	}
 	AbilityControls.Reset();
+	if (AbilityCooldownNotice)
+	{
+		AbilityCooldownNotice->RemoveFromParent();
+		AbilityCooldownNotice = nullptr;
+	}
+	AbilityCooldownNoticeUntil = 0.0;
+	AbilityCooldownListener.Reset();
 	for (const FHitFeedback& Feedback : ActiveHitFeedback)
 	{
 		if (UTextBlock* Label = Feedback.Label.Get())
@@ -392,7 +433,14 @@ void UCombatRootWidget::StopObservingSession()
 	}
 	HealthListener.Reset();
 	CurrencyListener.Reset();
+	CurrencyBalancePanel = nullptr;
+	CurrencyBalanceText = nullptr;
 	ProgressionListener.Reset();
+	if (Progression)
+	{
+		Progression->HideProgress();
+		Progression = nullptr;
+	}
 	CombatSession.Reset();
 }
 
@@ -402,28 +450,31 @@ void UCombatRootWidget::RebuildAbilitySlotControls(int32 SlotCount)
 	AbilityControls.Reset();
 	AbilityControls.Reserve(SlotCount);
 
-	const ACombatPlayerController* Controller = GetOwningPlayer<ACombatPlayerController>();
+	const FSlateFontInfo KeyFont = HeroHealth->GetHealthNumberFont();
 	for (int32 SlotIndex = 0; SlotIndex < SlotCount; ++SlotIndex)
 	{
 		USizeBox* Box = NewObject<USizeBox>(this);
-		Box->SetMinDesiredWidth(156.0f);
-		Box->SetMinDesiredHeight(54.0f);
+		Box->SetWidthOverride(AbilitySlotSize);
+		Box->SetHeightOverride(AbilitySlotSize);
 		UCombatAbilitySlotButton* Button = NewObject<UCombatAbilitySlotButton>(Box);
-		UTextBlock* Label = NewObject<UTextBlock>(Button);
-		FSlateFontInfo Font = Label->GetFont();
-		Font.Size = 15;
-		Label->SetFont(Font);
-		Label->SetJustification(ETextJustify::Center);
-		Label->SetVisibility(ESlateVisibility::HitTestInvisible);
-		Button->SetContent(Label);
+		Button->BuildVisuals(AbilitySlotFrame, KeyFont, CooldownSlotAppearance, AbilityTooltipAppearance);
 		Button->BindSlot(SlotIndex, FCombatAbilitySlotPressed::CreateUObject(this, &UCombatRootWidget::RequestAbilitySlot));
 		Box->SetContent(Button);
 		AbilitySlotsPanel->AddChildToWrapBox(Box);
+		AbilityControls.Add(Button);
+	}
+	RefreshAbilitySlotKeys();
+}
 
-		FAbilitySlotControls& Controls = AbilityControls.AddDefaulted_GetRef();
-		Controls.Button = Button;
-		Controls.Label = Label;
-		Controls.KeyLabel = Controller ? Controller->GetAbilitySlotKeyText(SlotIndex) : FText::GetEmpty();
+void UCombatRootWidget::RefreshAbilitySlotKeys()
+{
+	const ACombatPlayerController* Controller = GetOwningPlayer<ACombatPlayerController>();
+	for (int32 SlotIndex = 0; SlotIndex < AbilityControls.Num(); ++SlotIndex)
+	{
+		if (UCombatAbilitySlotButton* Button = AbilityControls[SlotIndex].Get())
+		{
+			Button->SetKeyLabel(Controller ? Controller->GetAbilitySlotKeyText(SlotIndex) : FText::GetEmpty());
+		}
 	}
 }
 
@@ -450,68 +501,54 @@ void UCombatRootWidget::RefreshAbilitySlots()
 
 	for (int32 SlotIndex = 0; SlotIndex < AbilityControls.Num(); ++SlotIndex)
 	{
-		FAbilitySlotControls& Controls = AbilityControls[SlotIndex];
-		UButton* Button = Controls.Button.Get();
-		UTextBlock* Label = Controls.Label.Get();
-		if (!Button || !Label)
+		if (UCombatAbilitySlotButton* Button = AbilityControls[SlotIndex].Get())
 		{
-			continue;
+			const TOptional<FCombatAbilitySlotSnapshot> Snapshot = Session->GetAbilitySlotForDisplay(SlotIndex);
+			Button->UpdateAbility(Snapshot.GetPtrOrNull());
 		}
+	}
+}
 
-		const TOptional<FCombatAbilitySlotSnapshot> AbilitySlot = Session->GetAbilitySlotForDisplay(SlotIndex);
-		const ESlateVisibility SlotVisibility = AbilitySlot.IsSet() ? ESlateVisibility::Visible : ESlateVisibility::Collapsed;
-		if (Button->GetParent()->GetVisibility() != SlotVisibility)
-		{
-			Button->GetParent()->SetVisibility(SlotVisibility);
-		}
-		if (!AbilitySlot.IsSet())
-		{
-			continue;
-		}
+void UCombatRootWidget::ShowAbilityCooldownNotice()
+{
+	if (CooldownNoticeAppearance.DisplaySeconds <= 0.0f)
+	{
+		return;
+	}
+	AbilityCooldownNoticeUntil = FPlatformTime::Seconds() + CooldownNoticeAppearance.DisplaySeconds;
+	UpdateAbilityCooldownNotice();
+}
 
-		const int32 CooldownSeconds = FMath::CeilToInt(AbilitySlot->CooldownRemaining);
-		const int32 EffectSeconds = FMath::CeilToInt(AbilitySlot->EffectRemaining);
-		if (CooldownSeconds != Controls.ShownCooldownSeconds || EffectSeconds != Controls.ShownEffectSeconds ||
-			!Controls.ShownName.EqualTo(AbilitySlot->DisplayName))
-		{
-			const FText Name = AbilitySlot->DisplayName.IsEmpty() ? LOCTEXT("DefaultAbilityName", "Способность") : AbilitySlot->DisplayName;
-			const FText Title = Controls.KeyLabel.IsEmpty() ? Name :
-				FText::Format(LOCTEXT("AbilitySlotTitle", "{0} [{1}]"), Name, Controls.KeyLabel);
-			if (EffectSeconds > 0 && CooldownSeconds > 0)
-			{
-				Label->SetText(FText::Format(LOCTEXT("AbilitySlotEffectAndCooldown", "{0}\nАктивно {1} с · Кулдаун {2} с"),
-					Title, FText::AsNumber(EffectSeconds), FText::AsNumber(CooldownSeconds)));
-			}
-			else if (EffectSeconds > 0)
-			{
-				Label->SetText(FText::Format(LOCTEXT("AbilitySlotEffect", "{0}\nАктивно {1} с"), Title, FText::AsNumber(EffectSeconds)));
-			}
-			else
-			{
-				Label->SetText(CooldownSeconds > 0
-					? FText::Format(LOCTEXT("AbilitySlotCooldown", "{0}\nКулдаун {1} с"), Title, FText::AsNumber(CooldownSeconds))
-					: Title);
-			}
+void UCombatRootWidget::UpdateAbilityCooldownNotice()
+{
+	if (!AbilityCooldownNotice || AbilityCooldownNoticeUntil == 0.0)
+	{
+		return;
+	}
+	if (FPlatformTime::Seconds() >= AbilityCooldownNoticeUntil)
+	{
+		AbilityCooldownNotice->SetVisibility(ESlateVisibility::Collapsed);
+		AbilityCooldownNoticeUntil = 0.0;
+		return;
+	}
 
-			Controls.ShownCooldownSeconds = CooldownSeconds;
-			Controls.ShownEffectSeconds = EffectSeconds;
-			Controls.ShownName = AbilitySlot->DisplayName;
+	const FGeometry& CanvasGeometry = AbilityCooldownNotice->GetParent()->GetCachedGeometry();
+	FBox2D SlotBounds(ForceInit);
+	for (UWidget* SlotWidget : AbilitySlotsPanel->GetAllChildren())
+	{
+		const FGeometry& Geometry = SlotWidget->GetCachedGeometry();
+		if (!Geometry.GetLocalSize().IsZero())
+		{
+			SlotBounds += CanvasGeometry.AbsoluteToLocal(Geometry.LocalToAbsolute(FVector2D::ZeroVector));
+			SlotBounds += CanvasGeometry.AbsoluteToLocal(Geometry.LocalToAbsolute(Geometry.GetLocalSize()));
 		}
+	}
 
-		// Оформление показывает состояние, а кнопка продолжает перехватывать клик до проверки сессией.
-		FLinearColor Color(0.22f, 0.25f, 0.30f);
-		if (EffectSeconds > 0)
-		{
-			Color = FLinearColor(0.48f, 0.38f, 0.16f);
-		}
-		else if (AbilitySlot->bCanActivate)
-		{
-			Color = FLinearColor(0.24f, 0.56f, 0.37f);
-		}
-		if (Button->GetBackgroundColor() != Color)
-		{
-			Button->SetBackgroundColor(Color);
-		}
+	if (SlotBounds.bIsValid)
+	{
+		CastChecked<UCanvasPanelSlot>(AbilityCooldownNotice->Slot)->SetPosition(
+			FVector2D(SlotBounds.GetCenter().X, SlotBounds.Min.Y) + CooldownNoticeAppearance.Offset);
+		AbilityCooldownNotice->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 }
 
@@ -519,6 +556,7 @@ void UCombatRootWidget::NativeTick(const FGeometry& MyGeometry, float InDeltaTim
 {
 	Super::NativeTick(MyGeometry, InDeltaTime);
 	RefreshAbilitySlots();
+	UpdateAbilityCooldownNotice();
 	UpdateEnemyHitFeedback(InDeltaTime);
 }
 
@@ -645,15 +683,18 @@ void UCombatRootWidget::RefreshCurrencyBalance()
 	{
 		return;
 	}
+	UWidget* Indicator = CurrencyBalancePanel ? CurrencyBalancePanel.Get() : CurrencyBalanceText.Get();
 	if (DisplayCurrencyID.IsNone())
 	{
-		CurrencyBalanceText->SetVisibility(ESlateVisibility::Collapsed);
+		Indicator->SetVisibility(ESlateVisibility::Collapsed);
 		return;
 	}
 
-	CurrencyBalanceText->SetText(FText::Format(LOCTEXT("CurrencyBalance", "{0}  {1}"),
-		FText::FromName(DisplayCurrencyID), FText::AsNumber(Session->GetCurrencyBalanceForDisplay(DisplayCurrencyID))));
-	CurrencyBalanceText->SetVisibility(ESlateVisibility::HitTestInvisible);
+	const FText Amount = FText::AsNumber(Session->GetCurrencyBalanceForDisplay(DisplayCurrencyID));
+	CurrencyBalanceText->SetText(CurrencyBalancePanel && DisplayCurrencyID == ScrapCurrencyID
+		? Amount
+		: FText::Format(LOCTEXT("CurrencyBalance", "{0}  {1}"), FText::FromName(DisplayCurrencyID), Amount));
+	Indicator->SetVisibility(ESlateVisibility::HitTestInvisible);
 }
 
 void UCombatRootWidget::RefreshProgression()
@@ -675,7 +716,6 @@ void UCombatRootWidget::RefreshProgression()
 		Farm->SetVisibility(bShowFarm ? ESlateVisibility::SelfHitTestInvisible : ESlateVisibility::Collapsed);
 		if (bShowFarm)
 		{
-			FarmStageText->SetText(FText::Format(LOCTEXT("FarmStage", "Этап {0}"), FText::FromName(Snapshot.StageID)));
 			if (ReturnToExpeditionButton)
 			{
 				ReturnToExpeditionButton->SetIsEnabled(bEncounterFailed || Session->CanReturnToExpedition());
@@ -698,64 +738,51 @@ void UCombatRootWidget::RefreshProgression()
 
 	if (bStartupFailed)
 	{
-		StageText->SetVisibility(ESlateVisibility::Collapsed);
-		ExpeditionClearText->SetVisibility(ESlateVisibility::Collapsed);
-		ExpeditionClearBar->SetVisibility(ESlateVisibility::Collapsed);
-		BossStatusText->SetVisibility(ESlateVisibility::Collapsed);
+		Progression->HideProgress();
 		Progression->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-		RefreshNextStage(Snapshot.NextStageState);
+		RefreshProgressStatus(Snapshot.NextStageState);
 		return;
 	}
 
 	if (bFarmMode || Snapshot.StageID.IsNone() || Snapshot.RequiredClears <= 0)
 	{
+		Progression->HideProgress();
 		Progression->SetVisibility(ESlateVisibility::Collapsed);
 		return;
 	}
 
-	StageText->SetVisibility(ESlateVisibility::HitTestInvisible);
-	ExpeditionClearText->SetVisibility(ESlateVisibility::HitTestInvisible);
-	ExpeditionClearBar->SetVisibility(ESlateVisibility::HitTestInvisible);
-	BossStatusText->SetVisibility(ESlateVisibility::HitTestInvisible);
-	StageText->SetText(FText::Format(LOCTEXT("Stage", "Этап {0}"), FText::FromName(Snapshot.StageID)));
-	ExpeditionClearText->SetText(FText::Format(LOCTEXT("ExpeditionClear", "Зачистка {0}/{1}"),
-		FText::AsNumber(Snapshot.ClearedEnemies), FText::AsNumber(Snapshot.RequiredClears)));
-	ExpeditionClearBar->SetPercent(static_cast<float>(Snapshot.ClearedEnemies) / Snapshot.RequiredClears);
-	BossStatusText->SetText(GetBossStatusText(Snapshot.BossStatus));
+	Progression->ShowProgress(Snapshot);
 	Progression->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
-	RefreshNextStage(Snapshot.NextStageState);
+	RefreshProgressStatus(Snapshot.NextStageState);
 }
 
-void UCombatRootWidget::RefreshNextStage(ECombatNextStageState State)
+void UCombatRootWidget::RefreshProgressStatus(ECombatNextStageState State)
 {
-	if (!NextStageButton || !NextStageStatusText)
+	if (RetryCombatProgressButton)
+	{
+		const bool bCanRetry = State == ECombatNextStageState::SaveFailed || State == ECombatNextStageState::StartFailed ||
+			State == ECombatNextStageState::EnvironmentFailed || State == ECombatNextStageState::EncounterFailed;
+		RetryCombatProgressButton->SetVisibility(bCanRetry ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	}
+	if (!CombatProgressStatusText)
 	{
 		return;
-	}
-
-	const bool bAvailable = State != ECombatNextStageState::Unavailable && State != ECombatNextStageState::EnvironmentLoading &&
-		State != ECombatNextStageState::ProfileUnavailable && State != ECombatNextStageState::InvalidConfiguration;
-	NextStageButton->SetVisibility(bAvailable ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
-	NextStageButton->SetIsEnabled(bAvailable && State != ECombatNextStageState::Saving);
-	if (UTextBlock* Label = Cast<UTextBlock>(NextStageButton->GetContent()))
-	{
-		Label->SetText(State == ECombatNextStageState::EnvironmentFailed
-			? LOCTEXT("RetryEnvironment", "Повторить загрузку")
-			: State == ECombatNextStageState::EncounterFailed ? LOCTEXT("RetryEncounter", "Повторить подготовку")
-			: LOCTEXT("NextStage", "Следующий этап"));
 	}
 
 	FText Message;
 	switch (State)
 	{
+	case ECombatNextStageState::ExpeditionComplete:
+		Message = LOCTEXT("ExpeditionComplete", "Экспедиция завершена");
+		break;
 	case ECombatNextStageState::Saving:
 		Message = LOCTEXT("NextStageSaving", "Сохраняем прогресс…");
 		break;
 	case ECombatNextStageState::SaveFailed:
-		Message = LOCTEXT("NextStageSaveFailed", "Не удалось сохранить. Повтори переход.");
+		Message = LOCTEXT("NextStageSaveFailed", "Не удалось сохранить победу. Повтори попытку.");
 		break;
 	case ECombatNextStageState::StartFailed:
-		Message = LOCTEXT("NextStageStartFailed", "Не удалось начать следующий этап. Повтори переход.");
+		Message = LOCTEXT("NextStageStartFailed", "Не удалось подготовить следующий этап. Повтори попытку.");
 		break;
 	case ECombatNextStageState::EnvironmentLoading:
 		Message = LOCTEXT("EnvironmentLoading", "Загружаем окружение…");
@@ -776,22 +803,22 @@ void UCombatRootWidget::RefreshNextStage(ECombatNextStageState State)
 		break;
 	}
 
-	NextStageStatusText->SetText(Message);
-	NextStageStatusText->SetVisibility(Message.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+	CombatProgressStatusText->SetText(Message);
+	CombatProgressStatusText->SetVisibility(Message.IsEmpty() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
 }
 
-void UCombatRootWidget::HandleNextStage()
+void UCombatRootWidget::HandleRetryCombatProgress()
 {
 	ACombatPlayerController* Controller = GetOwningPlayer<ACombatPlayerController>();
-	if (Controller && Controller->RequestNextStage(NAME_None))
+	if (Controller && Controller->RetryCombatProgress())
 	{
 		return;
 	}
 
-	if (NextStageStatusText)
+	if (CombatProgressStatusText)
 	{
-		NextStageStatusText->SetText(LOCTEXT("NextStageUnavailable", "Переход недоступен. Проверь слот сохранения и настройки этапа."));
-		NextStageStatusText->SetVisibility(ESlateVisibility::HitTestInvisible);
+		CombatProgressStatusText->SetText(LOCTEXT("CombatProgressRetryUnavailable", "Повтор сейчас недоступен. Проверь слот сохранения и настройки этапа."));
+		CombatProgressStatusText->SetVisibility(ESlateVisibility::HitTestInvisible);
 	}
 }
 

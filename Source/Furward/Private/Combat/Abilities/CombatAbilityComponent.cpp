@@ -35,13 +35,14 @@ void UCombatAbilityComponent::ConfigureSlots(const TArray<TObjectPtr<UCombatAbil
 	}
 }
 
-bool UCombatAbilityComponent::TryActivateSlot(int32 SlotIndex, UCombatSession& Session)
+ECombatAbilityActivationResult UCombatAbilityComponent::TryActivateSlot(int32 SlotIndex, UCombatSession& Session,
+	bool bSessionAllowsActivation)
 {
 	ACombatHero* Hero = Cast<ACombatHero>(GetOwner());
 	UWorld* World = GetWorld();
-	if (bActivating || bCombatTimePaused || !IsValid(Hero) || !World || !Slots.IsValidIndex(SlotIndex))
+	if (bActivating || !IsValid(Hero) || !World || !Slots.IsValidIndex(SlotIndex))
 	{
-		return false;
+		return ECombatAbilityActivationResult::Rejected;
 	}
 
 	FCombatAbilitySlot& Slot = Slots[SlotIndex];
@@ -49,21 +50,25 @@ bool UCombatAbilityComponent::TryActivateSlot(int32 SlotIndex, UCombatSession& S
 	const UCombatAbilityDefinition* Definition = Slot.Definition.Get();
 	if (!IsValid(Ability) || !IsValid(Definition))
 	{
-		return false;
+		return ECombatAbilityActivationResult::Rejected;
 	}
 
 	FTimerManager& Timers = World->GetTimerManager();
 	if (Timers.TimerExists(Slot.Cooldown))
 	{
 		UE_LOG(LogCombatAbility, Display, TEXT("Ability rejected: slot %d is on cooldown."), SlotIndex + 1);
-		return false;
+		return ECombatAbilityActivationResult::OnCooldown;
+	}
+	if (bCombatTimePaused || !bSessionAllowsActivation)
+	{
+		return ECombatAbilityActivationResult::Rejected;
 	}
 
 	TGuardValue<bool> Activating(bActivating, true);
 	if (!Ability->TryActivate(Session, *Hero, *Definition))
 	{
 		UE_LOG(LogCombatAbility, Display, TEXT("Ability rejected: slot %d had no effect."), SlotIndex + 1);
-		return false;
+		return ECombatAbilityActivationResult::Rejected;
 	}
 
 	// Подписчики изменения HP вызываются синхронно и могут завершить сессию.
@@ -79,7 +84,7 @@ bool UCombatAbilityComponent::TryActivateSlot(int32 SlotIndex, UCombatSession& S
 
 	UE_LOG(LogCombatAbility, Display, TEXT("Ability activated: %s; Slot: %d; Cooldown: %.2fs"),
 		*Definition->GetName(), SlotIndex + 1, Definition->CooldownSeconds);
-	return true;
+	return ECombatAbilityActivationResult::Activated;
 }
 
 const UCombatAbilityDefinition* UCombatAbilityComponent::GetSlotDefinition(int32 SlotIndex) const
@@ -93,15 +98,17 @@ const UCombatAbilityDefinition* UCombatAbilityComponent::GetSlotDefinition(int32
 	return IsValid(Definition) ? Definition : nullptr;
 }
 
-float UCombatAbilityComponent::GetSlotCooldownRemaining(int32 SlotIndex) const
+FCombatAbilityCooldown UCombatAbilityComponent::GetSlotCooldown(int32 SlotIndex) const
 {
 	const UWorld* World = GetWorld();
 	if (!World || !Slots.IsValidIndex(SlotIndex))
 	{
-		return 0.0f;
+		return {};
 	}
 
-	return FMath::Max(0.0f, World->GetTimerManager().GetTimerRemaining(Slots[SlotIndex].Cooldown));
+	const FTimerHandle& Handle = Slots[SlotIndex].Cooldown;
+	const FTimerManager& Timers = World->GetTimerManager();
+	return {FMath::Max(0.0f, Timers.GetTimerRemaining(Handle)), FMath::Max(0.0f, Timers.GetTimerRate(Handle))};
 }
 
 float UCombatAbilityComponent::GetSlotEffectRemaining(int32 SlotIndex) const
