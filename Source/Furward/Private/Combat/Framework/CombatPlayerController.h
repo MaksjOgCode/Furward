@@ -21,6 +21,7 @@ class UEnhancedInputLocalPlayerSubsystem;
 class UInputAction;
 class UInputMappingContext;
 class UUserWidget;
+class UWidget;
 enum class ECombatClickResult : uint8;
 
 /**
@@ -43,13 +44,8 @@ public:
 	 */
 	void UseArenaCamera(ACombatArena* Arena);
 
-	/**
-	 * @brief Передаёт сессии команду подготовки следующего этапа после записи прогресса.
-	 * @param[in] SaveSlot Выделенный слот. None использует открытый слот.
-	 * @return true, если сессия приняла команду продолжения.
-	 */
-	UFUNCTION(Exec, BlueprintCallable, Category = "Combat|Stage")
-	bool RequestNextStage(FName SaveSlot);
+	/** @brief Передаёт сессии запрос повтора после ошибки записи или подготовки боя. */
+	bool RetryCombatProgress();
 
 	/** @brief Передаёт сессии выбор фарма из окна поражения. */
 	UFUNCTION(BlueprintCallable, Category = "Combat|Session")
@@ -75,7 +71,7 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Combat|Input")
 	bool RequestUseAbilitySlot(int32 SlotIndex);
 
-	/** @brief Показывает клавишу, назначенную в IMC_Combat для указанного индекса. */
+	/** @brief Читает первую действующую клавишу действия слота в Enhanced Input. */
 	FText GetAbilitySlotKeyText(int32 SlotIndex) const;
 
 	/** @brief Передаёт сессии открытие или закрытие окна подтверждения. */
@@ -83,6 +79,9 @@ public:
 
 	/** @brief Закрывает интерфейс и игру после освобождения сессии. */
 	void NotifyCombatExitReady();
+
+	/** @brief Передаёт фокус окну поражения или возвращает обычный GameAndUI при его закрытии. */
+	void SetCombatInputMode(UWidget* DefeatFocus = nullptr);
 
 protected:
 	/**
@@ -149,6 +148,10 @@ private:
 
 	/** @brief Передаёт в общий обработчик индекс, привязанный к действию Enhanced Input. */
 	void HandleAbilitySlot(int32 SlotIndex);
+
+	/** @brief Обновляет подписи слотов после применения новых настроек ввода локального игрока. */
+	UFUNCTION()
+	void HandleControlMappingsRebuilt();
 
 	/**
 	 * @brief Трассирует луч от курсора по областям выбранного противника.

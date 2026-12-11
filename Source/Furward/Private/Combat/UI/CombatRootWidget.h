@@ -9,16 +9,20 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
+#include "Combat/UI/CombatAbilityTooltipAppearance.h"
+#include "Combat/UI/CombatCooldownAppearance.h"
 #include "CombatRootWidget.generated.h"
 
 class UButton;
 class UCanvasPanel;
+class UCombatAbilitySlotButton;
 class UWrapBox;
 class UCombatSession;
 class UCombatHeroHealthWidget;
 class UCombatEnemyHealthWidget;
-class UProgressBar;
+class UCombatProgressionWidget;
 class UTextBlock;
+class UTexture2D;
 enum class ECombatNextStageState : uint8;
 
 /** @brief Отображает здоровье, валюту, эффекты, кулдауны, прогресс и окна. Передаёт команды игрока контроллеру. */
@@ -38,8 +42,11 @@ public:
 	/** @brief Снимает подписку при выходе, удалении виджета или смене сессии. */
 	void StopObservingSession();
 
+	/** @brief Обновляет хоткеи после перестроения активных назначений Enhanced Input. */
+	void RefreshAbilitySlotKeys();
+
 protected:
-	/** @brief Обновляет таймеры слотов и короткие подписи попаданий, пока HUD на экране. */
+	/** @brief Обновляет кулдауны, уведомление панели и подписи попаданий, пока HUD на экране. */
 	void NativeTick(const FGeometry& MyGeometry, float InDeltaTime) override;
 
 	/** @brief Снимает подписку при уничтожении экранного представления. */
@@ -58,8 +65,14 @@ private:
 	/** @brief Создаёт кнопки в AbilitySlots по числу слотов выбранного героя. */
 	void RebuildAbilitySlotControls(int32 SlotCount);
 
-	/** @brief Читает снимки слотов и обновляет подписи и доступность. */
+	/** @brief Читает снимки слотов и обновляет иконки, доступность и подсказки. */
 	void RefreshAbilitySlots();
+
+	/** @brief Показывает или продлевает одно уведомление над панелью способностей. */
+	void ShowAbilityCooldownNotice();
+
+	/** @brief Размещает уведомление над фактическими слотами и скрывает его по сроку. */
+	void UpdateAbilityCooldownNotice();
 
 	/** @brief Передаёт индекс слота контроллеру и сразу обновляет его показания. */
 	void RequestAbilitySlot(int32 SlotIndex);
@@ -70,15 +83,18 @@ private:
 	/** @brief Выбирает панель режима и обновляет активный этап и доступные действия. */
 	void RefreshProgression();
 
-	/** @brief Показывает доступную команду, ожидание или возможность повтора перехода. */
-	void RefreshNextStage(ECombatNextStageState State);
+	/** @brief Показывает ход автоматического перехода и предлагает повтор только при ошибке. */
+	void RefreshProgressStatus(ECombatNextStageState State);
 
-	/** @brief Запрашивает продолжение через контроллер с открытым слотом профиля. */
+	/** @brief Передаёт контроллеру повтор операции, завершившейся ошибкой. */
 	UFUNCTION()
-	void HandleNextStage();
+	void HandleRetryCombatProgress();
 
-	/** @brief Отображает HP противника и зачистку по событию поражения. */
+	/** @brief Показывает зафиксированный заработок и переводит ввод в окно поражения. */
 	void ShowDefeat();
+
+	/** @brief Скрывает окно поражения и возвращает фокус боевому viewport. */
+	void HideDefeat();
 
 	/** @brief Находит элементы окна поражения и подписывается на кнопку эвакуации. */
 	bool BindDefeatControls();
@@ -129,32 +145,50 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "Combat|HUD")
 	FName DisplayCurrencyID = TEXT("Scrap");
 
-	/** @brief Текст баланса в панели General. */
+	/** @brief Общий контейнер иконки валюты и суммы. Не участвует в обработке кликов. */
+	UPROPERTY(Transient)
+	TObjectPtr<UWidget> CurrencyBalancePanel;
+
+	/** @brief Число справа от иконки в панели General. */
 	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> CurrencyBalanceText;
 
-	/** @brief Элементы одного слота в дереве General и последние значения его подписи. */
-	struct FAbilitySlotControls
-	{
-		/** @brief Кнопка принимает клики и в состоянии кулдауна. */
-		TWeakObjectPtr<UButton> Button;
+	/** @brief Общая рамка слотов, заданная в Class Defaults WBP_Root_Combat. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|HUD")
+	TObjectPtr<UTexture2D> AbilitySlotFrame;
 
-		/** @brief Название способности, клавиша и оставшиеся целые секунды. */
-		TWeakObjectPtr<UTextBlock> Label;
+	/** @brief Ширина и высота квадрата слота до применения DPI. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|HUD", meta = (ClampMin = "32.0"))
+	float AbilitySlotSize = 112.0f;
 
-		/** @brief Кэш подписи позволяет обновлять текст только при изменении. */
-		FText ShownName;
-		FText KeyLabel;
-		int32 ShownCooldownSeconds = INDEX_NONE;
-		int32 ShownEffectSeconds = INDEX_NONE;
-	};
+	/** @brief Настройки цифр и затемнения слотов в Class Defaults боевого HUD. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|HUD|Cooldown")
+	FCombatCooldownSlotAppearance CooldownSlotAppearance;
 
-	/** @brief Элементы HUD в порядке слотов героя. Ссылки действуют пока General удерживает дерево виджетов. */
-	TArray<FAbilitySlotControls> AbilityControls;
+	/** @brief Настройки сообщения над панелью при отклонении активации. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|HUD|Cooldown")
+	FCombatCooldownNoticeAppearance CooldownNoticeAppearance;
+
+	/** @brief Настройки подсказок слотов в Class Defaults боевого HUD. */
+	UPROPERTY(EditDefaultsOnly, Category = "Combat|HUD|Ability Tooltip")
+	FCombatAbilityTooltipAppearance AbilityTooltipAppearance;
+
+	/** @brief Кнопки в порядке слотов героя. Их удерживает дерево панели General. */
+	TArray<TWeakObjectPtr<UCombatAbilitySlotButton>> AbilityControls;
 
 	/** @brief Контейнер динамических кнопок, заданный в WBP_Combat_General. */
 	UPROPERTY(Transient)
 	TObjectPtr<UWrapBox> AbilitySlotsPanel;
+
+	/** @brief Общая подпись при отклонении команды слота во время кулдауна. */
+	UPROPERTY(Transient)
+	TObjectPtr<UTextBlock> AbilityCooldownNotice;
+
+	/** @brief Конец показа подписи в реальном времени интерфейса. */
+	double AbilityCooldownNoticeUntil = 0.0;
+
+	/** @brief Подписка на отклонение активации из-за кулдауна. */
+	FDelegateHandle AbilityCooldownListener;
 
 	/** @brief Вложенная шкала героя, получающая текущее состояние сессии. */
 	UPROPERTY(Transient)
@@ -166,7 +200,7 @@ private:
 
 	/** @brief Вложенная панель WBP_Combat_Progression в General. */
 	UPROPERTY(Transient)
-	TObjectPtr<UUserWidget> Progression;
+	TObjectPtr<UCombatProgressionWidget> Progression;
 
 	/** @brief Панель WBP_Combat_Farm в General, видимая в режиме Farm. */
 	UPROPERTY(Transient)
@@ -180,29 +214,13 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UTextBlock> FarmStatusText;
 
-	/** @brief Имя активного этапа в панели зачистки. */
+	/** @brief Кнопка повтора записи или подготовки, доступная только при ошибке. */
 	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> StageText;
+	TObjectPtr<UButton> RetryCombatProgressButton;
 
-	/** @brief Числовой счётчик зачистки в панели. */
+	/** @brief Сообщение об ожидании, завершении экспедиции или причине повтора. */
 	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> ExpeditionClearText;
-
-	/** @brief Заполнение полосы зачистки от нуля до порога появления босса. */
-	UPROPERTY(Transient)
-	TObjectPtr<UProgressBar> ExpeditionClearBar;
-
-	/** @brief Доступность, появление или победа над боссом. */
-	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> BossStatusText;
-
-	/** @brief Кнопка перехода к следующему этапу в панели Progression. */
-	UPROPERTY(Transient)
-	TObjectPtr<UButton> NextStageButton;
-
-	/** @brief Сообщение об ожидании записи или причине повтора. */
-	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> NextStageStatusText;
+	TObjectPtr<UTextBlock> CombatProgressStatusText;
 
 	/** @brief Модальное окно WBP_Combat_Leave в корневом HUD. */
 	UPROPERTY(meta = (BindWidgetOptional))
@@ -228,13 +246,9 @@ private:
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UUserWidget> DefeatWindow;
 
-	/** @brief Показывает HP противника на момент поражения. */
+	/** @brief Сумма скрапа из снимка поражения. */
 	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> DefeatEnemyHealthText;
-
-	/** @brief Показывает зачистку текущего этапа на момент поражения. */
-	UPROPERTY(Transient)
-	TObjectPtr<UTextBlock> DefeatProgressText;
+	TObjectPtr<UTextBlock> DefeatScrapAmount;
 
 	/** @brief Показывает состояние эвакуации или ошибку входа в фарм. */
 	UPROPERTY(Transient)

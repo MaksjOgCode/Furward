@@ -37,6 +37,8 @@ DEFINE_LOG_CATEGORY_STATIC( LogCombatSession, Log, All );
 
 namespace
 {
+const FName ScrapID(TEXT("Scrap"));
+
 const FCombatStageRow* FindConfiguredStage(const UDataTable* Table, FName StageID)
 {
 	const FCombatStageRow* Stage = Table ? Table->FindRow<FCombatStageRow>(StageID, TEXT("Combat stage configuration"), false) : nullptr;
@@ -79,7 +81,7 @@ FName ResolveEntryStage(const FDataTableRowHandle& Initial, const UFurwardProfil
 
 
 
-bool UCombatSession::RequestNextStage(FName SaveSlot)
+bool UCombatSession::RetryCombatProgress()
 {
 	const UWorld* World = GetOuter()->GetWorld();
 	if (!IsValid(CombatRules.Get()) || !World || World->IsPaused() || IsCombatInputSuspended())
@@ -99,15 +101,16 @@ bool UCombatSession::RequestNextStage(FName SaveSlot)
 		return true;
 	}
 
-	const UFurwardProfileSubsystem* Profile = GetProfile();
-	if (Phase != ECombatPhase::StageCompleted || !Profile || !Profile->IsExpeditionStageCompleted(ActiveStageID))
+	if (Phase == ECombatPhase::StageCompleted && (NextStageState == ECombatNextStageState::SaveFailed ||
+		NextStageState == ECombatNextStageState::StartFailed))
 	{
-		return false;
+		if (const UFurwardProfileSubsystem* Profile = GetProfile())
+		{
+			AdvanceCompletedStage(*Profile);
+			return true;
+		}
 	}
-
-	FName NextStageID;
-	return FindNextStage(NextStageID) &&
-		BeginProgressSave(SaveSlot.IsNone() ? ProgressSlot : SaveSlot, EProgressSaveAction::NextStage, NextStageID);
+	return false;
 }
 
 bool UCombatSession::RequestEnterFarm()
@@ -133,6 +136,7 @@ bool UCombatSession::RequestEnterFarm()
 	}
 
 	Mode = ECombatMode::Farm;
+	AttemptScrapEarned = 0;
 	DefeatSnapshot.Reset();
 	UE_LOG(LogCombatSession, Display, TEXT("Combat mode: Farm; Phase: Recovering"));
 	Hero->GetAttributes().RestoreFullHealth();
@@ -153,6 +157,19 @@ bool UCombatSession::RequestReturnToExpedition()
 	}
 
 	const UFurwardProfileSubsystem* Profile = GetProfile();
+	if (Profile->IsExpeditionStageCompleted(ActiveStageID))
+	{
+		if (!ClearStageEnemy())
+		{
+			return false;
+		}
+		StopEnemyAttacks();
+		Mode = ECombatMode::Expedition;
+		Hero->GetAttributes().RestoreFullHealth();
+		EnterStageCompleted(*Profile);
+		return true;
+	}
+
 	const bool bBossPending = Profile->IsExpeditionClearComplete(ActiveStageID);
 	const UCombatEnemyDefinition* Definition = SelectEnemyDefinition(bBossPending);
 	FCombatBaseAttributes EnemyBase;
@@ -258,7 +275,7 @@ const FCombatStageRow* UCombatSession::FindNextStage(FName& NextStageID) const
 	}
 
 	const FCombatStageRow* Current = ActiveStageTable->FindRow<FCombatStageRow>(ActiveStageID, TEXT("Next combat stage"));
-	if (!Current || Current->NextStage.IsNone() || Current->NextStage == ActiveStageID)
+	if (!Current || Current->NextStage.IsNone())
 	{
 		return nullptr;
 	}
@@ -267,6 +284,20 @@ const FCombatStageRow* UCombatSession::FindNextStage(FName& NextStageID) const
 	if (!Next)
 	{
 		return nullptr;
+	}
+
+	// Автоматическое продолжение должно остановиться даже при циклических ссылках в таблице.
+	TSet<FName> Visited{ActiveStageID};
+	for (FName ID = Current->NextStage; !ID.IsNone();)
+	{
+		if (Visited.Contains(ID))
+		{
+			UE_LOG(LogCombatSession, Error, TEXT("Combat stage chain contains a cycle at %s."), *ID.ToString());
+			return nullptr;
+		}
+		Visited.Add(ID);
+		const FCombatStageRow* Row = ActiveStageTable->FindRow<FCombatStageRow>(ID, TEXT("Combat stage chain"), false);
+		ID = Row ? Row->NextStage : NAME_None;
 	}
 
 	NextStageID = Current->NextStage;
@@ -330,7 +361,7 @@ void UCombatSession::CheckPendingProgressSave()
 		}
 		else
 		{
-			UE_LOG(LogCombatSession, Warning, TEXT("Stage transition save failed; request the next stage again to retry."));
+			UE_LOG(LogCombatSession, Warning, TEXT("Stage transition save failed; waiting for a retry."));
 			SetNextStageState(ECombatNextStageState::SaveFailed);
 		}
 	}
@@ -471,12 +502,12 @@ void UCombatSession::ContinueAfterVictory()
 			return;
 		}
 
-		QueueProgressAutosave(*Profile);
 		if (EncounterResult->bDefeatedBoss)
 		{
-			EnterStageCompleted();
+			EnterStageCompleted(*Profile);
 			return;
 		}
+		QueueProgressAutosave(*Profile);
 
 		const bool bBossPending = Mode == ECombatMode::Expedition && Profile->IsExpeditionClearComplete(ActiveStageID);
 		const UCombatEnemyDefinition* Definition = SelectEnemyDefinition(bBossPending);
@@ -783,7 +814,7 @@ void UCombatSession::PrepareStageParticipants(UWorld& World, const ACombatArena&
     }
     if (Profile && Profile->IsExpeditionStageCompleted(ActiveStageID))
     {
-        EnterStageCompleted();
+        EnterStageCompleted(*Profile);
         return;
     }
 
@@ -1019,7 +1050,7 @@ bool UCombatSession::CanReturnToExpedition() const
 	return Mode == ECombatMode::Farm &&
 		(Phase == ECombatPhase::Ready || Phase == ECombatPhase::Fighting) &&
 		IsValid(Rules) && Rules->ExpeditionReturnHealth == ECombatFarmRecoveryRule::RestoreFullHealth &&
-		Profile && !Profile->IsExpeditionStageCompleted(ActiveStageID) && CanUseCurrentEnemy(Enemy.Get());
+		Profile && CanUseCurrentEnemy(Enemy.Get());
 }
 
 const ACombatEnemy* UCombatSession::GetActiveEnemy() const
@@ -1269,7 +1300,6 @@ bool UCombatSession::CreditMidasScrap()
 		return false;
 	}
 
-	static const FName ScrapID(TEXT("Scrap"));
 	const int64 Reward = EnemyLoot->GetGuaranteedCurrencies().FindRef(ScrapID);
 	UFurwardProfileSubsystem* Profile = GetProfile();
 	int64 Granted = 0;
@@ -1278,6 +1308,7 @@ bool UCombatSession::CreditMidasScrap()
 		return false;
 	}
 
+	RecordAttemptScrap(Granted);
 	QueueProgressAutosave(*Profile);
 	if (Granted > 0)
 	{
@@ -1285,6 +1316,11 @@ bool UCombatSession::CreditMidasScrap()
 			Granted, Profile->GetCurrencyBalance(ScrapID));
 	}
 	return Granted > 0;
+}
+
+void UCombatSession::RecordAttemptScrap(int64 Granted)
+{
+	AttemptScrapEarned += FMath::Min(Granted, MAX_int64 - AttemptScrapEarned);
 }
 
 float UCombatSession::ApplyResolvedDamageToEnemy(const ACombatEnemy* Target, float ResolvedDamage)
@@ -1375,13 +1411,25 @@ bool UCombatSession::CanUseAbilities() const
 
 bool UCombatSession::TryUseAbilitySlot(int32 SlotIndex)
 {
-	if (!CanUseAbilities())
+	ACombatHero* CurrentHero = Hero.Get();
+	if (!CurrentHero || IsCombatInputSuspended())
 	{
-		UE_LOG(LogCombatSession, Display, TEXT("Ability rejected: combat phase or pause blocks activation."));
+		UE_LOG(LogCombatSession, Display, TEXT("Ability rejected: hero unavailable or combat input suspended."));
 		return false;
 	}
 
-	return Hero->GetAbilities().TryActivateSlot(SlotIndex, *this);
+	const bool bSessionAllowsActivation = CanUseAbilities();
+	const ECombatAbilityActivationResult Result =
+		CurrentHero->GetAbilities().TryActivateSlot(SlotIndex, *this, bSessionAllowsActivation);
+	if (Result == ECombatAbilityActivationResult::OnCooldown)
+	{
+		AbilityCooldownRejected.Broadcast();
+	}
+	else if (!bSessionAllowsActivation)
+	{
+		UE_LOG(LogCombatSession, Display, TEXT("Ability rejected: combat phase or pause blocks activation."));
+	}
+	return Result == ECombatAbilityActivationResult::Activated;
 }
 
 void UCombatSession::SubmitAutoClick()
@@ -1412,10 +1460,11 @@ TOptional<FCombatAbilitySlotSnapshot> UCombatSession::GetAbilitySlotForDisplay(i
 		return {};
 	}
 
-	const float CooldownRemaining = Abilities.GetSlotCooldownRemaining(SlotIndex);
+	const FCombatAbilityCooldown Cooldown = Abilities.GetSlotCooldown(SlotIndex);
 	const float EffectRemaining = Abilities.GetSlotEffectRemaining(SlotIndex);
-	return FCombatAbilitySlotSnapshot{Definition->DisplayName, CooldownRemaining, EffectRemaining,
-		CooldownRemaining <= 0.0f && EffectRemaining <= 0.0f && CanUseAbilities()};
+	return FCombatAbilitySlotSnapshot{Definition->DisplayName, Definition->Icon.Get(), Cooldown.Remaining, Cooldown.Duration,
+		EffectRemaining, Cooldown.Remaining <= 0.0f && EffectRemaining <= 0.0f && CanUseAbilities(),
+		Phase == ECombatPhase::Ready};
 }
 
 void UCombatSession::EnterFighting()
@@ -1425,14 +1474,35 @@ void UCombatSession::EnterFighting()
 	StartEnemyAttacks();
 }
 
-void UCombatSession::EnterStageCompleted()
+void UCombatSession::EnterStageCompleted(const UFurwardProfileSubsystem& Profile)
 {
 	SetCombatPhase(ECombatPhase::StageCompleted);
-	FName NextStageID;
-	NextStageState = IsValid(CombatRules.Get()) && FindNextStage(NextStageID)
-		? ECombatNextStageState::Available : ECombatNextStageState::Unavailable;
-	ProgressionChanged.Broadcast();
 	UE_LOG(LogCombatSession, Display, TEXT("Combat phase: StageCompleted; Stage: %s"), *ActiveStageID.ToString());
+	AdvanceCompletedStage(Profile);
+}
+
+void UCombatSession::AdvanceCompletedStage(const UFurwardProfileSubsystem& Profile)
+{
+	if (const FCombatStageRow* Stage = GetActiveStage(); Stage && Stage->NextStage.IsNone())
+	{
+		QueueProgressAutosave(Profile);
+		SetNextStageState(ECombatNextStageState::ExpeditionComplete);
+		return;
+	}
+
+	FName NextStageID;
+	if (!FindNextStage(NextStageID))
+	{
+		QueueProgressAutosave(Profile);
+		SetNextStageState(ECombatNextStageState::StartFailed);
+		return;
+	}
+
+	if (!BeginProgressSave(ProgressSlot, EProgressSaveAction::NextStage, NextStageID))
+	{
+		UE_LOG(LogCombatSession, Warning, TEXT("Could not request a save before switching to %s."), *NextStageID.ToString());
+		SetNextStageState(ECombatNextStageState::SaveFailed);
+	}
 }
 
 UFurwardProfileSubsystem* UCombatSession::GetProfile() const
@@ -1555,6 +1625,7 @@ bool UCombatSession::ApplyEncounterResult(UFurwardProfileSubsystem& Profile)
 	}
 
 	bEncounterResultApplied = true;
+	RecordAttemptScrap(Result.CurrencyRewards.FindRef(ScrapID));
 	for (const TPair<FName, int64>& Currency : Result.CurrencyRewards)
 	{
 		UE_LOG(LogCombatSession, Display, TEXT("Combat reward applied: %s +%lld; Balance: %lld"),
@@ -1591,7 +1662,6 @@ void UCombatSession::FinalizeHeroDefeat(const ACombatHero& CurrentHero, ACombatE
 	CurrentEnemy.DisableClickAreas();
 
 	const UCombatAttributesComponent& EnemyAttributes = CurrentEnemy.GetAttributes();
-	DefeatSnapshot = FCombatDefeatSnapshot{EnemyAttributes.GetCurrentHealth(), EnemyAttributes.GetMaxHealth()};
 	if (bCreditVictory)
 	{
 		UE_LOG(LogCombatSession, Display, TEXT("Simultaneous defeat: %s; Boss: %d"), *EncounterID.ToString(), bCurrentEnemyIsBoss);
@@ -1605,6 +1675,7 @@ void UCombatSession::FinalizeHeroDefeat(const ACombatHero& CurrentHero, ACombatE
 	}
 	UE_LOG(LogCombatSession, Display, TEXT("Combat phase: Defeated; Enemy HP: %.2f/%.2f"),
 		EnemyAttributes.GetCurrentHealth(), EnemyAttributes.GetMaxHealth());
+	DefeatSnapshot = FCombatDefeatSnapshot{AttemptScrapEarned};
 	DefeatRecorded.Broadcast();
 }
 
@@ -1737,6 +1808,7 @@ void UCombatSession::Shutdown()
 	ParticipantHealthChanged.Broadcast();
 	ParticipantHealthChanged.Clear();
 	EnemyHitFeedback.Clear();
+	AbilityCooldownRejected.Clear();
 	CurrencyBalancesChanged.Clear();
 	EncounterID.Invalidate();
 	EnemyDefinitionID = FPrimaryAssetId();
@@ -1745,6 +1817,7 @@ void UCombatSession::Shutdown()
 	bCurrentEnemyIsBoss = false;
 	EncounterResult.Reset();
 	bEncounterResultApplied = false;
+	AttemptScrapEarned = 0;
 	DefeatSnapshot.Reset();
 	ActiveStageID = NAME_None;
 	ActiveStageTable = nullptr;

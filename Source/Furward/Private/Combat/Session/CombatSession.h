@@ -55,18 +55,30 @@ struct FCombatAbilitySlotSnapshot
 	/** @brief Название из описания способности. */
 	FText DisplayName;
 
+	/** @brief Иконка способности из того же описания, что и имя. */
+	UTexture2D* Icon = nullptr;
+
 	/** @brief Оставшееся игровое время, прочитанное из таймера компонента. */
 	float CooldownRemaining = 0.0f;
+
+	/** @brief Полная длительность запущенного таймера. Без таймера равна нулю. */
+	float CooldownDuration = 0.0f;
 
 	/** @brief Сколько боевого времени осталось у эффекта, запущенного из этого слота. */
 	float EffectRemaining = 0.0f;
 
 	/** @brief Сейчас разрешена команда слота. Фактический эффект проверит сама способность. */
 	bool bCanActivate = false;
+
+	/** @brief Столкновение подготовлено и начнётся с первого попадания, снявшего HP. */
+	bool bWaitingForFirstHit = false;
 };
 
 /** @brief Сообщает интерфейсу об изменении здоровья или смене доступных участников. */
 DECLARE_MULTICAST_DELEGATE(FCombatParticipantHealthChanged);
+
+/** @brief Сообщает HUD об отклонённой команде слота, находящегося на перезарядке. */
+DECLARE_MULTICAST_DELEGATE(FCombatAbilityCooldownRejected);
 
 /** @brief Передаёт позицию над целью и фактическую потерю HP. Пустое значение означает промах. */
 DECLARE_MULTICAST_DELEGATE_TwoParams(FCombatEnemyHitFeedback, const FVector&, TOptional<float>);
@@ -83,11 +95,11 @@ enum class ECombatBossStatus : uint8
 	Defeated
 };
 
-/** @brief Доступность и результат команды продолжения для HUD экспедиции. */
+/** @brief Состояние автоматического перехода, подготовки боя или завершения экспедиции. */
 enum class ECombatNextStageState : uint8
 {
 	Unavailable,
-	Available,
+	ExpeditionComplete,
 	Saving,
 	SaveFailed,
 	StartFailed,
@@ -98,7 +110,7 @@ enum class ECombatNextStageState : uint8
 	InvalidConfiguration
 };
 
-/** @brief Этап, зачистка из профиля, состояние босса и доступность продолжения для HUD. */
+/** @brief Этап, зачистка из профиля, состояние босса и ход подготовки для HUD. */
 struct FCombatProgressionSnapshot
 {
 	FName StageID;
@@ -111,7 +123,7 @@ struct FCombatProgressionSnapshot
 /** @brief Сообщает HUD об изменении данных экспедиции или состояния перехода. */
 DECLARE_MULTICAST_DELEGATE(FCombatProgressionChanged);
 
-/** @brief Сообщает HUD о переходе в Defeated после захвата снимка HP противника. */
+/** @brief Сообщает HUD о переходе в Defeated после фиксации заработка. */
 DECLARE_MULTICAST_DELEGATE(FCombatDefeatRecorded);
 
 /** @brief Сообщает HUD, когда неудачную запись перед выходом можно повторить. */
@@ -186,13 +198,8 @@ public:
 	 */
 	bool ConfigureCombatStart(UCombatRulesDefinition& Rules, FName OpenedSlot);
 
-	/**
-	 * @brief Запрашивает следующий этап после записи или повторяет подготовку окружения активного этапа.
-	 * @param[in] SaveSlot Имя слота. None использует открытый слот.
-	 * @return true, если принята команда продолжения или повтора загрузки.
-	 * @post При смене этапа сессия дожидается актуальной ревизии в StageCompleted.
-	 */
-	bool RequestNextStage(FName SaveSlot);
+	/** @brief Повторяет только операцию, которая завершилась ошибкой при записи или подготовке боя. */
+	bool RetryCombatProgress();
 
 	/**
 	 * @brief После поражения подготавливает обычного противника и восстанавливает героя для фарма.
@@ -283,6 +290,9 @@ public:
 	 */
 	bool TryUseAbilitySlot(int32 SlotIndex);
 
+	/** @brief Даёт HUD подписаться на отклонение активации из-за перезарядки. */
+	FCombatAbilityCooldownRejected& OnAbilityCooldownRejected() { return AbilityCooldownRejected; }
+
 	/** @brief Применяет срабатывание автокликов по текущей цели через штатный расчёт попадания. */
 	void SubmitAutoClick();
 
@@ -324,7 +334,7 @@ public:
 	bool CanReturnToExpedition() const;
 
 	/**
-	 * @brief Возвращает копию данных о противнике для итогов после гибели героя.
+	 * @brief Возвращает итоговый заработок попытки после гибели героя.
 	 * @return Снимок поражения или пустое значение, пока герой не погиб.
 	 */
 	TOptional<FCombatDefeatSnapshot> GetDefeatSnapshot() const { return DefeatSnapshot; }
@@ -343,6 +353,9 @@ private:
 
 	/** @brief Начисляет долю Scrap за ручное попадание. Возвращает true при изменении целого баланса. */
 	bool CreditMidasScrap();
+
+	/** @brief Прибавляет скрап, фактически начисленный профилем за бой. */
+	void RecordAttemptScrap(int64 Granted);
 
 	/**
 	 * @brief Инициализирует обоих участников готовыми данными и открывает приём команд.
@@ -502,7 +515,7 @@ private:
 	/** @brief Строка, которую сессия подготавливает после записи при продолжении этапов. */
 	FName PendingNextStageID;
 
-	/** @brief Состояние продолжения текущего завершённого этапа для HUD. */
+	/** @brief Состояние подготовки экспедиции или автоматического перехода для HUD. */
 	ECombatNextStageState NextStageState = ECombatNextStageState::Unavailable;
 
 	/**
@@ -553,10 +566,13 @@ private:
 	void EnterFighting();
 
 	/**
-	 * @brief Закрывает бой после победы над боссом или при входе на уже завершённый этап.
-	 * @pre Профиль подтвердил, что активный этап завершён.
+	 * @brief Завершает бой с боссом и запускает автоматический переход, если в таблице есть продолжение.
+	 * @pre Профиль подтвердил завершение активного этапа.
 	 */
-	void EnterStageCompleted();
+	void EnterStageCompleted(const UFurwardProfileSubsystem& Profile);
+
+	/** @brief Сохраняет победу перед переходом или отмечает завершение цепочки этапов. */
+	void AdvanceCompletedStage(const UFurwardProfileSubsystem& Profile);
 
 	/**
 	 * @brief Находит владельца прогресса в текущем GameInstance.
@@ -792,6 +808,9 @@ private:
 	/** @brief Событие попадания с потерей HP или промаха по текущему противнику. */
 	FCombatEnemyHitFeedback EnemyHitFeedback;
 
+	/** @brief Единое уведомление о перезарядке для мыши и клавиатуры. */
+	FCombatAbilityCooldownRejected AbilityCooldownRejected;
+
 	/** @brief Подписчики уведомлений о балансе валют для HUD. */
 	FCombatCurrencyBalancesChanged CurrencyBalancesChanged;
 
@@ -821,7 +840,10 @@ private:
 	/** @brief Подписчики события поражения текущей сессии. */
 	FCombatDefeatRecorded DefeatRecorded;
 
-	/** @brief Снимок противника при поражении. Shutdown() очищает его вместе с результатом боя. */
+	/** @brief Заработанный скрап с начала боя или с восстановления после поражения. */
+	int64 AttemptScrapEarned = 0;
+
+	/** @brief Снимок итогов до перехода в фарм или выхода из боя. */
 	TOptional<FCombatDefeatSnapshot> DefeatSnapshot;
 
 	/** @brief Идентификатор столкновения до разрешения смерти в конце этого кадра. */

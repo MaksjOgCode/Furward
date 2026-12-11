@@ -11,6 +11,7 @@
 #include "Combat/Framework/CombatGameMode.h"
 #include "Combat/Session/CombatSession.h"
 #include "Combat/UI/CombatRootWidget.h"
+#include "Blueprint/WidgetBlueprintLibrary.h"
 #include "CollisionQueryParams.h"
 #include "Components/BoxComponent.h"
 #include "EnhancedInputComponent.h"
@@ -42,10 +43,10 @@ void ACombatPlayerController::UseArenaCamera(ACombatArena* Arena) {
     UE_LOG( LogCombatPlayerController, Display, TEXT("Combat view target: %s"), *GetNameSafe(GetViewTarget()) );
 }
 
-bool ACombatPlayerController::RequestNextStage(FName SaveSlot)
+bool ACombatPlayerController::RetryCombatProgress()
 {
 	UCombatSession* Session = GetActiveCombatSession();
-	return Session && Session->RequestNextStage(SaveSlot);
+	return Session && Session->RetryCombatProgress();
 }
 
 bool ACombatPlayerController::RequestEnterFarm()
@@ -75,17 +76,23 @@ bool ACombatPlayerController::RequestUseAbilitySlot(int32 SlotIndex)
 FText ACombatPlayerController::GetAbilitySlotKeyText(int32 SlotIndex) const
 {
 	const UInputAction* Action = CombatAbilityActions.IsValidIndex(SlotIndex) ? CombatAbilityActions[SlotIndex].Get() : nullptr;
-	if (Action && CombatMappingContext)
+	const UEnhancedInputLocalPlayerSubsystem* Subsystem = LocalInputSubsystem.Get();
+	if (!Action || !Subsystem)
 	{
-		for (const FEnhancedActionKeyMapping& Mapping : CombatMappingContext->GetMappings())
-		{
-			if (Mapping.Action.Get() == Action)
-			{
-				return Mapping.Key.GetDisplayName();
-			}
-		}
+		return FText::GetEmpty();
 	}
-	return FText::GetEmpty();
+
+	const TArray<FKey> Keys = Subsystem->QueryKeysMappedToAction(Action);
+	const FKey* MappedKey = Keys.FindByPredicate([](const FKey& Key) { return Key.IsValid(); });
+	return MappedKey ? MappedKey->GetDisplayName(false) : FText::GetEmpty();
+}
+
+void ACombatPlayerController::HandleControlMappingsRebuilt()
+{
+	if (CombatWidget)
+	{
+		CombatWidget->RefreshAbilitySlotKeys();
+	}
 }
 
 void ACombatPlayerController::HandleAbilitySlot(int32 SlotIndex)
@@ -119,13 +126,22 @@ void ACombatPlayerController::BeginPlay() {
 
 	// Показываем курсор даже при захвате мыши. GameAndUI даёт интерфейсу приоритет обработки ввода.
 	SetShowMouseCursor(true);
-	FInputModeGameAndUI InputMode {};
-	InputMode.SetHideCursorDuringCapture(false);
-	InputMode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
-	SetInputMode(InputMode);
+	SetCombatInputMode();
 	AddCombatWidget();
 
 	UE_LOG(LogCombatPlayerController, Log, TEXT("Begin: %s"), *GetName() );
+}
+
+void ACombatPlayerController::SetCombatInputMode(UWidget* DefeatFocus)
+{
+	if (DefeatFocus)
+	{
+		UWidgetBlueprintLibrary::SetInputMode_UIOnlyEx(this, DefeatFocus, EMouseLockMode::DoNotLock, true);
+		return;
+	}
+
+	UWidgetBlueprintLibrary::SetInputMode_GameAndUIEx(this, nullptr, EMouseLockMode::DoNotLock, false, true);
+	UWidgetBlueprintLibrary::SetFocusToGameViewport();
 }
 
 void ACombatPlayerController::AddCombatWidget()
@@ -137,7 +153,7 @@ void ACombatPlayerController::AddCombatWidget()
 	}
 
 	CombatWidget = CreateWidget<UCombatRootWidget>(this, CombatRootWidgetClass);
-	if (!CombatWidget || !CombatWidget->ObserveSession(*Session) || !CombatWidget->AddToPlayerScreen())
+	if (!CombatWidget || !CombatWidget->AddToPlayerScreen() || !CombatWidget->ObserveSession(*Session))
 	{
 		RemoveCombatWidget();
 		UE_LOG(LogCombatPlayerController, Warning, TEXT("Could not initialize combat HUD."));
@@ -212,6 +228,7 @@ void ACombatPlayerController::SetupInputComponent()
 		return;
 	}
 	LocalInputSubsystem = Subsystem;
+	Subsystem->ControlMappingsRebuiltDelegate.AddUniqueDynamic(this, &ACombatPlayerController::HandleControlMappingsRebuilt);
 
 	if (CommonMappingContext && PauseAction)
 	{
@@ -300,6 +317,7 @@ void ACombatPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason) 
 	// Снимаем контексты из подсистемы того же локального игрока.
 	if (UEnhancedInputLocalPlayerSubsystem* Subsystem = LocalInputSubsystem.Get())
 	{
+		Subsystem->ControlMappingsRebuiltDelegate.RemoveDynamic(this, &ACombatPlayerController::HandleControlMappingsRebuilt);
 		if (CommonMappingContext && PauseAction)
 		{
 			Subsystem->RemoveMappingContext(CommonMappingContext.Get());

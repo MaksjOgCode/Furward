@@ -12,6 +12,7 @@
 #include "CombatAbilityDefinition.generated.h"
 
 class UCombatAbility;
+class UTexture2D;
 
 /** @brief Хранит общие настройки для всех экземпляров одной способности. */
 UCLASS()
@@ -20,9 +21,13 @@ class UCombatAbilityDefinition : public UPrimaryDataAsset
 	GENERATED_BODY()
 
 public:
-	/** @brief Название способности для подписи слота в HUD. */
+	/** @brief Название способности для всплывающей подсказки. */
 	UPROPERTY(EditAnywhere, Category = "Combat|Ability")
 	FText DisplayName;
+
+	/** @brief Прозрачная иконка, выровненная по общей рамке слота на холсте 512 × 512. */
+	UPROPERTY(EditAnywhere, Category = "Combat|HUD")
+	TObjectPtr<UTexture2D> Icon;
 
 	/** @brief Тип, из которого компонент создаёт экземпляр для слота. */
 	UPROPERTY(EditAnywhere, Category = "Combat|Ability")
